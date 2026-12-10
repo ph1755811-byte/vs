@@ -1,5 +1,5 @@
 // Meu VS — funciona offline: guarda os arquivos do app no aparelho.
-const CACHE = 'meu-vs-v1.9.1';
+const CACHE = 'meu-vs-v1.9.2';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'analysis.js', 'pads.js', 'metro.js', 'editview.js', 'backup.js', 'worklet.js', 'manifest.json', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'logo.jpg'];
 
 self.addEventListener('install', (e) => {

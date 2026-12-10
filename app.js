@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.9.1';
+const APP_VERSION = '1.9.2';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -1146,7 +1146,7 @@ function openSongEditor(song) {
   $('#ed-notes').value = draft.notes || '';
   $('#ed-delete').classList.toggle('hidden', !song);
   renderDraftTracks(); renderDraftMarkers();
-  if (typeof EV !== 'undefined') { EV.cursor = null; $('#ed-cursor').textContent = 'Toque nas faixas para marcar uma parte · toque numa parte (em cima) para renomear'; EV.load(); }
+  if (typeof EV !== 'undefined') { EV.cursor = null; EV.setMarkMode(false); EV.load(); }
   window.scrollTo(0, 0);
 }
 function renderDraftTracks() {
@@ -1230,6 +1230,7 @@ $('#ed-files').addEventListener('change', async (e) => {
 $('#ed-detect').addEventListener('click', () => runAnalysis(true));
 
 function releaseDraftPlayback(unload) {
+  if (typeof EV !== 'undefined') EV.setMarkMode(false);
   if (draft && E.song && E.song.id === draft.id) {
     if (E.playing) E.stop();
     if (unload) { E.song = null; E.duration = 0; E.send({ type: 'load', tracks: [], duration: 0 }); }

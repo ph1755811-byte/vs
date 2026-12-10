@@ -4,7 +4,7 @@
 
 const EV = {
   cv: null, st: null, peaks: {}, dur: 0, cursor: null, bandH: 26, rowH: 26, rows: [], loading: false, w: 0, h: 0, dpr: 1,
-  sheetMode: null, sheetIndex: -1, sheetTime: 0,
+  sheetMode: null, sheetIndex: -1, sheetTime: 0, markMode: false,
 
   init() {
     this.cv = $('#ed-canvas');
@@ -117,6 +117,22 @@ const EV = {
     const n = Math.round((t - off) / bar);
     return Math.max(0, Math.round((off + n * bar) * 100) / 100);
   },
+  markSnap(t) {
+    const bpm = +$('#ed-bpm').value || +draft.bpm, beats = +$('#ed-beats').value || 4, off = +$('#ed-offset').value || 0;
+    const lag = 0.35; // a gente sempre aperta um pouquinho depois da virada
+    if (!(bpm > 0)) return Math.max(0, Math.round((t - lag) * 100) / 100);
+    const bar = 60 / bpm * beats;
+    const n = Math.round((t - lag - off) / bar);
+    return Math.max(0, Math.round((off + n * bar) * 100) / 100);
+  },
+  setMarkMode(on) {
+    this.markMode = on;
+    $('#ed-markmode').classList.toggle('on', on);
+    $('#ed-markmode').textContent = on ? '✓ Sair da marcação' : '🎯 Marcar ouvindo';
+    $('#ed-cursor').textContent = on
+      ? 'Modo marcação: dê ▶ e aperte ⏸ quando começar uma parte nova. O app acerta no compasso.'
+      : 'Toque nas faixas para marcar uma parte · toque numa parte (em cima) para renomear';
+  },
   tap(e) {
     if (!draft || !this.dur) return;
     const r = this.cv.getBoundingClientRect();
@@ -136,7 +152,7 @@ const EV = {
     this.sheetMode = mode; this.sheetIndex = i; this.sheetTime = t;
     $('#ed-sheet-title').innerHTML = mode === 'rename'
       ? `Renomear a parte em <b>${fmt(t)}</b>`
-      : `Marcar uma parte em <b>${fmt(t)}</b>`;
+      : this.markMode ? `Qual parte começa em <b>${fmt(t)}</b>?` : `Marcar uma parte em <b>${fmt(t)}</b>`;
     $('#ed-sheet-del').classList.toggle('hidden', mode !== 'rename');
     $('#ed-sheet').classList.remove('hidden');
   },
@@ -173,17 +189,42 @@ $('#ed-sheet-cancel').addEventListener('click', () => EV.closeSheet());
 // ouvir a música a partir do ponto escolhido (para conferir onde cada parte começa)
 $('#ed-play').addEventListener('click', async () => {
   if (!draft || !draft.tracks.length) return toast('Adicione as pistas primeiro');
-  if (E.playing && E.song && E.song.id === draft.id) { E.pause(); return; }
+  const mine = E.song && E.song.id === draft.id;
+  if (E.playing && mine) {
+    const t = E.pos;
+    E.pause();
+    if (EV.markMode) { // pausou = começa uma parte nova aqui
+      const st = EV.markSnap(t);
+      EV.cursor = st; EV.overlay();
+      EV.openSheet('add', -1, st);
+    }
+    return;
+  }
   if (E.playing) return toast('Pare a música do Palco primeiro');
-  if (!E.song || E.song.id !== draft.id) await E.load(draft);
-  E.seek(EV.cursor !== null ? EV.cursor : 0);
+  if (!mine) await E.load(draft);
+  if (!EV.markMode) E.seek(EV.cursor !== null ? EV.cursor : 0);
+  // no modo marcação continua de onde pausou
   E.play();
+});
+$('#ed-markmode').addEventListener('click', async () => {
+  if (!draft || !draft.tracks.length) return toast('Adicione as pistas primeiro');
+  if (EV.markMode) { if (E.playing && E.song && E.song.id === draft.id) E.pause(); EV.setMarkMode(false); return; }
+  if (E.playing && !(E.song && E.song.id === draft.id)) return toast('Pare a música do Palco primeiro');
+  if ((draft.markers || []).length && confirm('Apagar as partes atuais e marcar de novo, ouvindo a música?\n\n(Se cancelar, as partes atuais ficam e as novas são somadas.)')) {
+    draft.markers = []; renderDraftMarkers();
+  }
+  if (!E.song || E.song.id !== draft.id) await E.load(draft);
+  E.stop(); E.seek(0);
+  EV.setMarkMode(true);
+  EV.cursor = 0; EV.overlay();
+  // primeira parte: começa no 0:00
+  if (!(draft.markers || []).some((m) => m.t < 0.3)) EV.openSheet('add', -1, 0);
 });
 function edPlayLoop() {
   requestAnimationFrame(edPlayLoop);
   if (!draft || $('#song-editor').classList.contains('hidden')) return;
   const mine = E.song && E.song.id === draft.id;
-  const label = mine && E.playing ? '⏸ Pausar' : '▶ Ouvir daqui';
+  const label = mine && E.playing ? (EV.markMode ? '⏸ Pausar e marcar' : '⏸ Pausar') : (EV.markMode ? '▶ Play' : '▶ Ouvir daqui');
   if ($('#ed-play').textContent !== label) $('#ed-play').textContent = label;
   if (mine && E.playing) EV.overlay();
 }
