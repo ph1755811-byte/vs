@@ -1,0 +1,17 @@
+{
+  "name": "Meu VS",
+  "short_name": "Meu VS",
+  "description": "Player de VS, click e pad para tocar ao vivo",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#12110d",
+  "theme_color": "#12110d",
+  "lang": "pt-BR",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-180.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}

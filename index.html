@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#12110d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Meu VS">
+<title>Meu VS</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <nav class="tabs">
+    <button data-view="palco" class="tab active">Palco</button>
+    <button data-view="musicas" class="tab">Músicas</button>
+    <button data-view="setlists" class="tab">Setlists</button>
+    <button data-view="ajustes" class="tab">Ajustes</button>
+  </nav>
+  <button id="btn-lock" class="lockbtn" aria-label="Travar tela">🔒</button>
+</header>
+
+<main>
+  <!-- ================= PALCO ================= -->
+  <section id="view-palco" class="view active">
+    <div class="row stack">
+      <select id="palco-setlist"></select>
+      <select id="end-mode" title="Ao terminar a música">
+        <option value="stop">Ao terminar: parar</option>
+        <option value="load">Ao terminar: carregar a próxima</option>
+        <option value="play">Ao terminar: tocar a próxima</option>
+      </select>
+    </div>
+    <div id="palco-songs" class="song-strip"></div>
+
+    <div class="now">
+      <div id="now-title" class="now-title">Nenhuma música carregada</div>
+      <div id="now-meta" class="now-meta"></div>
+      <div id="now-notes" class="now-notes"></div>
+    </div>
+
+    <div class="seek">
+      <span id="t-pos" class="tnum">0:00</span>
+      <input type="range" id="seek" min="0" max="1000" value="0" step="1">
+      <span id="t-dur" class="tnum">0:00</span>
+    </div>
+
+    <div class="markers">
+      <div id="marker-list" class="marker-list"></div>
+      <div class="marker-actions">
+        <button id="btn-mark" class="small">+ Marcar seção aqui</button>
+        <button id="btn-loop" class="small toggle">🔁 Repetir seção</button>
+      </div>
+    </div>
+
+    <div class="transport">
+      <button id="btn-prev" class="tbtn" aria-label="Anterior">⏮</button>
+      <button id="btn-stop" class="tbtn" aria-label="Parar">⏹</button>
+      <button id="btn-play" class="tbtn play" aria-label="Tocar">▶</button>
+      <button id="btn-next" class="tbtn" aria-label="Próxima">⏭</button>
+    </div>
+    <div class="transport2">
+      <button id="btn-fade" class="small">Fade out (4 s)</button>
+      <button id="btn-panic" class="small danger">PARAR TUDO</button>
+    </div>
+
+    <div class="row speed">
+      <label>Andamento</label>
+      <input type="range" id="speed" min="80" max="120" value="100" step="1" class="grow">
+      <b id="speed-val" class="tnum">100%</b>
+      <button id="speed-reset" class="small">↺</button>
+    </div>
+
+    <div class="panel pad">
+      <div class="panel-head">
+        <button id="pad-toggle" class="toggle big">Pad: desligado</button>
+        <label class="chk"><input type="checkbox" id="pad-follow"> Seguir tom da música</label>
+      </div>
+      <div id="pad-keys" class="pad-keys"></div>
+      <div class="row">
+        <label>Volume</label><input type="range" id="pad-vol" min="0" max="100" class="grow">
+        <label>Brilho</label><input type="range" id="pad-bright" min="0" max="100" class="grow">
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">Mixer</div>
+      <div id="masters"></div>
+      <div id="mixer"></div>
+    </div>
+  </section>
+
+  <!-- ================= MÚSICAS ================= -->
+  <section id="view-musicas" class="view">
+    <div id="song-browse">
+      <div class="head-row">
+        <h2>Músicas</h2>
+        <button id="btn-new-song" class="primary">+ Nova música</button>
+      </div>
+      <div id="song-list" class="list"></div>
+    </div>
+
+    <div id="song-editor" class="editor hidden">
+      <h2 id="ed-title">Nova música</h2>
+      <label>Nome<input id="ed-name" type="text" placeholder="Ex.: Grande é o Senhor"></label>
+      <div class="grid3">
+        <label>BPM<input id="ed-bpm" type="number" inputmode="decimal" min="30" max="300" placeholder="120"></label>
+        <label>Tom<input id="ed-key" type="text" placeholder="G"></label>
+        <label>Tempos/compasso<input id="ed-beats" type="number" inputmode="numeric" min="1" max="12" value="4"></label>
+      </div>
+      <div class="grid3">
+        <label>Contagem<select id="ed-count"><option value="0">Sem contagem</option><option value="1">1 compasso</option><option value="2">2 compassos</option></select></label>
+        <label>1º tempo em (s)<input id="ed-offset" type="number" inputmode="decimal" step="0.01" value="0"></label>
+        <label class="chk tall"><input type="checkbox" id="ed-click"> Gerar click</label>
+      </div>
+      <p class="hint">"Gerar click" cria um click pelo BPM (vai para o fone). Use se a música não tiver pista de click. "1º tempo em" é o segundo em que cai o primeiro tempo da música.</p>
+      <label>Observações<textarea id="ed-notes" rows="2" placeholder="Ex.: entrada só teclado, refrão 2x no final"></textarea></label>
+
+      <h3>Pistas</h3>
+      <p class="hint">Escolha os arquivos da música (WAV, MP3, M4A...). No iPhone dá pra selecionar vários de uma vez no app Arquivos, inclusive do Google Drive. Pistas com "click", "guia" ou "cue" no nome vão sozinhas para o <b>Fone</b>. O resto vai para o <b>PA</b>.</p>
+      <label class="filebtn">+ Adicionar pistas<input id="ed-files" type="file" accept="audio/*,.wav,.mp3,.m4a,.aif,.aiff" multiple></label>
+      <div id="ed-tracks" class="list"></div>
+
+      <h3>Seções (marcadores)</h3>
+      <div id="ed-markers" class="list"></div>
+      <div class="row">
+        <input id="ed-mk-name" type="text" placeholder="Nome (ex.: Refrão)" class="grow">
+        <input id="ed-mk-time" type="text" placeholder="1:23" class="w80">
+        <button id="ed-mk-add" class="small">Adicionar</button>
+      </div>
+
+      <div class="editor-actions">
+        <button id="ed-delete" class="danger">Excluir</button>
+        <span class="spacer"></span>
+        <button id="ed-cancel">Cancelar</button>
+        <button id="ed-save" class="primary">Salvar</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= SETLISTS ================= -->
+  <section id="view-setlists" class="view">
+    <div id="setlist-browse">
+      <div class="head-row">
+        <h2>Setlists</h2>
+        <button id="btn-new-setlist" class="primary">+ Novo setlist</button>
+      </div>
+      <div id="setlist-list" class="list"></div>
+    </div>
+
+    <div id="setlist-editor" class="editor hidden">
+      <label>Nome<input id="sl-name" type="text" placeholder="Ex.: Culto domingo 14/12"></label>
+      <h3>Ordem</h3>
+      <div id="sl-songs" class="list"></div>
+      <h3>Adicionar músicas</h3>
+      <div id="sl-library" class="list"></div>
+      <div class="editor-actions">
+        <button id="sl-delete" class="danger">Excluir</button>
+        <span class="spacer"></span>
+        <button id="sl-cancel">Cancelar</button>
+        <button id="sl-save" class="primary">Salvar</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= AJUSTES ================= -->
+  <section id="view-ajustes" class="view">
+    <h2>Ajustes</h2>
+
+    <div class="panel">
+      <div class="panel-title">Áudio</div>
+      <div id="audio-status" class="status"></div>
+      <button id="btn-audio-on" class="primary">Ativar áudio</button>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">Saídas da interface (Scarlett)</div>
+      <label>VS (vai para a mesa / PA)<select id="out-vs"></select></label>
+      <label>Click e guia (vão para o fone dos músicos)<select id="out-fone"></select></label>
+      <label class="chk"><input type="checkbox" id="rehearsal"> Modo ensaio: tudo nos dois lados (para ouvir num fone comum, sem interface)</label>
+      <p class="hint">Se o iPhone enxergar só 2 saídas: VS no Out 1 e click no Out 2. O mixer interno da Scarlett leva o Out 2 para o fone (Out 3/4).</p>
+      <div class="panel-title small-title">Teste de saídas</div>
+      <div id="out-tests" class="row wrap"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">Pedal Bluetooth / teclado</div>
+      <ul class="keys">
+        <li><b>Espaço</b> ou <b>Enter</b>: tocar / pausar</li>
+        <li><b>→</b>, <b>↓</b> ou <b>Page Down</b>: próxima música (aperte 2× se estiver tocando)</li>
+        <li><b>←</b>, <b>↑</b> ou <b>Page Up</b>: música anterior (2× se estiver tocando)</li>
+        <li><b>F</b>: fade out &nbsp; <b>P</b>: liga/desliga pad &nbsp; <b>R</b>: repetir seção</li>
+      </ul>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">Armazenamento</div>
+      <div id="storage-status" class="status"></div>
+    </div>
+
+    <p class="hint center">Meu VS · versão <span id="app-version"></span></p>
+  </section>
+</main>
+
+<div id="lock-overlay" class="lock-overlay hidden">
+  <div class="lock-box">🔒<br>Tela travada<br><small>Segure por 1 segundo para destravar</small><div class="lock-bar"><i id="lock-progress"></i></div></div>
+</div>
+<div id="toast" class="toast hidden"></div>
+<div id="loading" class="loading hidden"><div class="spinner"></div><div id="loading-text">Carregando...</div></div>
+
+<script src="app.js"></script>
+</body>
+</html>

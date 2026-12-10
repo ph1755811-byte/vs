@@ -1,0 +1,959 @@
+'use strict';
+const APP_VERSION = '1.0.1';
+
+/* ====================== utilidades ====================== */
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const clone = (o) => JSON.parse(JSON.stringify(o));
+function fmt(t) {
+  if (!isFinite(t)) t = 0;
+  const neg = t < 0; t = Math.abs(t);
+  const m = Math.floor(t / 60), s = Math.floor(t % 60);
+  return (neg ? '-' : '') + m + ':' + String(s).padStart(2, '0');
+}
+function parseTime(str) {
+  str = String(str || '').trim().replace(',', '.');
+  if (!str) return NaN;
+  if (str.includes(':')) { const [m, s] = str.split(':'); return (+m) * 60 + (+s); }
+  return +str;
+}
+let toastTimer;
+function toast(msg, ms = 2400) {
+  const el = $('#toast'); el.textContent = msg; el.classList.remove('hidden');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.add('hidden'), ms);
+}
+function loading(on, text) {
+  $('#loading').classList.toggle('hidden', !on);
+  if (text) $('#loading-text').textContent = text;
+}
+const faderGain = (x) => (x <= 0 ? 0 : Math.pow(10, (x * 0.66 - 60) / 20)); // 0..100 → -60..+6 dB (91 ≈ 0 dB)
+const faderDb = (x) => (x <= 0 ? '-∞' : (x * 0.66 - 60 >= 0 ? '+' : '') + (x * 0.66 - 60).toFixed(1));
+
+const KEYS = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+function parseKey(k) {
+  const m = String(k || '').trim().match(/^([A-Ga-g])\s*([#b♯♭]?)/);
+  if (!m) return null;
+  const base = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[m[1].toUpperCase()];
+  const acc = m[2] === '#' || m[2] === '♯' ? 1 : m[2] === 'b' || m[2] === '♭' ? -1 : 0;
+  return (base + acc + 12) % 12;
+}
+
+/* ====================== banco de dados local ====================== */
+const DB = {
+  db: null,
+  open() {
+    return new Promise((res, rej) => {
+      const r = indexedDB.open('meu-vs', 1);
+      r.onupgradeneeded = () => {
+        const d = r.result;
+        d.createObjectStore('songs', { keyPath: 'id' });
+        d.createObjectStore('setlists', { keyPath: 'id' });
+        d.createObjectStore('pcm', { keyPath: 'id' });
+      };
+      r.onsuccess = () => { DB.db = r.result; res(); };
+      r.onerror = () => rej(r.error);
+    });
+  },
+  req(store, mode, fn) {
+    return new Promise((res, rej) => {
+      const tx = DB.db.transaction(store, mode);
+      const r = fn(tx.objectStore(store));
+      tx.oncomplete = () => res(r ? r.result : undefined);
+      tx.onerror = () => rej(tx.error);
+      tx.onabort = () => rej(tx.error || new Error('abort'));
+    });
+  },
+  all: (s) => DB.req(s, 'readonly', (o) => o.getAll()),
+  get: (s, k) => DB.req(s, 'readonly', (o) => o.get(k)),
+  put: (s, v) => DB.req(s, 'readwrite', (o) => o.put(v)),
+  del: (s, k) => DB.req(s, 'readwrite', (o) => o.delete(k)),
+};
+
+/* ====================== configurações ====================== */
+const S = Object.assign({
+  activeSetlist: '', endMode: 'stop',
+  vsVol: 91, foneVol: 91, clickVol: 75,
+  vsOut: '1', foneOut: '2', rehearsal: false,
+  padVol: 60, padBright: 45, padFollow: true,
+}, JSON.parse(localStorage.getItem('meu-vs.settings') || '{}'));
+const saveS = () => localStorage.setItem('meu-vs.settings', JSON.stringify(S));
+
+const State = { songs: [], setlists: [], cur: null, curIndex: -1 };
+const songById = (id) => State.songs.find((s) => s.id === id);
+
+/* ====================== roteamento ====================== */
+function outCode(kind) {
+  if (S.rehearsal) return '12';
+  return kind === 'vs' ? S.vsOut : S.foneOut;
+}
+function chans(code) {
+  const n = E.nOut || 2;
+  const list = code.split('').map((d) => +d - 1).filter((c) => c >= 0 && c < n);
+  return list.length ? list : [0];
+}
+
+/* ====================== motor de áudio ====================== */
+const E = {
+  ctx: null, node: null, merger: null, nOut: 2, maxCh: 0, ready: false, initing: null,
+  song: null, pos: 0, playing: false, duration: 0, rate: 1, loop: null,
+  peaks: {}, clickPeak: 0, outPeaks: [],
+
+  init() {
+    if (this.ready) return Promise.resolve();
+    if (this.initing) return this.initing;
+    this.initing = (async () => {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC || !window.AudioWorkletNode) throw new Error('Este navegador não tem o recurso de áudio necessário (AudioWorklet).');
+      try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* opcional */ }
+      this.ctx = new AC({ latencyHint: 'interactive' });
+      const d = this.ctx.destination;
+      this.maxCh = d.maxChannelCount || 2;
+      this.nOut = this.maxCh >= 4 ? 4 : 2;
+      try {
+        d.channelCount = this.nOut;
+        d.channelCountMode = 'explicit';
+        d.channelInterpretation = 'discrete';
+      } catch (e) { this.nOut = 2; }
+      await this.ctx.audioWorklet.addModule('worklet.js');
+      this.node = new AudioWorkletNode(this.ctx, 'vs-processor', {
+        numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [this.nOut],
+      });
+      this.node.channelInterpretation = 'discrete';
+      this.node.connect(d);
+      this.merger = this.ctx.createChannelMerger(this.nOut);
+      this.merger.channelInterpretation = 'discrete';
+      this.merger.connect(d);
+      this.node.port.onmessage = (e) => this.onMsg(e.data);
+      Pad.init();
+      this.ready = true;
+      fixOutSettings();
+      applyRouting();
+      renderAjustes();
+    })();
+    this.initing.catch((e) => { this.initing = null; toast(e.message, 5000); });
+    return this.initing;
+  },
+
+  send(m, transfer) { if (this.node) this.node.port.postMessage(m, transfer || []); },
+
+  onMsg(m) {
+    if (m.type === 'pos') {
+      this.pos = m.pos; this.playing = m.playing;
+      this.peaks = m.peaks; this.clickPeak = m.click; this.outPeaks = m.out;
+    } else if (m.type === 'stopped') {
+      this.playing = false; this.pos = m.pos;
+      if (m.reason === 'stop' || m.reason === 'ended' || m.reason === 'fade') { this.setLoop(null); }
+      if (m.reason === 'ended' || m.reason === 'fade') onSongEnded();
+    }
+  },
+
+  async load(song) {
+    await this.init();
+    const tracks = [], transfer = [];
+    let dur = 0;
+    for (const t of song.tracks) {
+      const p = await DB.get('pcm', t.id);
+      if (!p) continue;
+      tracks.push({ id: t.id, buf: p.data, sr: p.sr });
+      transfer.push(p.data);
+      dur = Math.max(dur, p.len / p.sr);
+    }
+    if (!dur && song.clickGen && song.bpm) dur = 15 * 60; // só click: 15 min
+    this.duration = dur; this.song = song; this.pos = 0; this.playing = false;
+    this.send({ type: 'load', tracks, duration: dur }, transfer);
+    this.setLoop(null);
+    this.setRate(song.rate || 1);
+    applyRouting(); applyGains(); applyClick();
+  },
+
+  async play() {
+    await this.init();
+    if (this.ctx.state !== 'running') await this.ctx.resume();
+    if (!this.song) { toast('Escolha uma música primeiro'); return; }
+    const s = this.song;
+    let from = this.pos, countEnd = -1e9;
+    if (from <= 0.05 && s.countIn > 0 && s.bpm > 0) {
+      const off = s.clickOffset || 0;
+      countEnd = off;
+      from = off - s.countIn * (s.beats || 4) * 60 / s.bpm;
+    }
+    this.send({ type: 'play', pos: from, countEnd });
+    this.playing = true;
+    Wake.on();
+  },
+  pause() { this.send({ type: 'pause' }); },
+  stop() { this.send({ type: 'stop' }); this.setLoop(null); this.pos = 0; },
+  seek(t) { this.pos = Math.max(0, Math.min(t, this.duration)); this.send({ type: 'seek', pos: this.pos }); },
+  fade(secs) { this.send({ type: 'fade', secs }); },
+  panic() { this.send({ type: 'panic' }); Pad.stop(0.15); renderPad(); },
+  setRate(r) { this.rate = r; this.send({ type: 'rate', r }); },
+  setLoop(l) { this.loop = l; this.send({ type: 'loop', loop: l }); updateLoopBtn(); },
+};
+
+function applyRouting() {
+  if (!E.ready) return;
+  const r = {};
+  if (E.song) for (const t of E.song.tracks) r[t.id] = chans(outCode(t.role));
+  E.send({ type: 'route', r, clickCh: chans(outCode('fone')) });
+  Pad.route();
+}
+function applyGains() {
+  if (!E.ready) return;
+  const g = {};
+  const song = E.song;
+  if (song) {
+    const anySolo = song.tracks.some((t) => t.solo && t.role === 'vs');
+    for (const t of song.tracks) {
+      let v = t.mute ? 0 : faderGain(t.vol);
+      if (t.role === 'vs' && anySolo && !t.solo) v = 0;
+      v *= faderGain(t.role === 'vs' ? S.vsVol : S.foneVol);
+      g[t.id] = v;
+    }
+  }
+  E.send({ type: 'gains', g, click: faderGain(S.clickVol) * faderGain(S.foneVol) * 0.8 });
+}
+function applyClick() {
+  const s = E.song;
+  if (!s) return;
+  E.send({ type: 'click', ck: { on: !!s.clickGen, bpm: +s.bpm || 0, beats: +s.beats || 4, offset: +s.clickOffset || 0 } });
+}
+
+/* ====================== pad sintetizado ====================== */
+function makeImpulse(ctx, secs) {
+  const len = Math.floor(ctx.sampleRate * secs);
+  const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+  for (let c = 0; c < 2; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3);
+  }
+  return buf;
+}
+const Pad = {
+  on: false, key: null, voice: null,
+  init() {
+    const c = E.ctx;
+    this.out = c.createGain();
+    this.out.channelCount = 1; this.out.channelCountMode = 'explicit'; this.out.channelInterpretation = 'speakers';
+    this.filter = c.createBiquadFilter(); this.filter.type = 'lowpass'; this.filter.Q.value = 0.4;
+    this.lfo = c.createOscillator(); this.lfo.frequency.value = 0.06;
+    this.lfoG = c.createGain(); this.lfoG.gain.value = 180;
+    this.lfo.connect(this.lfoG).connect(this.filter.frequency); this.lfo.start();
+    this.dry = c.createGain(); this.dry.gain.value = 0.45;
+    this.wet = c.createGain(); this.wet.gain.value = 0.9;
+    this.verb = c.createConvolver(); this.verb.buffer = makeImpulse(c, 5);
+    this.filter.connect(this.dry).connect(this.out);
+    this.filter.connect(this.verb).connect(this.wet).connect(this.out);
+    this.setVol(); this.setBright();
+  },
+  route() {
+    if (!this.out) return;
+    this.out.disconnect();
+    for (const ch of chans(outCode('vs'))) this.out.connect(E.merger, 0, ch);
+  },
+  setVol() { if (this.out) this.out.gain.setTargetAtTime(faderGain(S.padVol) * 0.9, E.ctx.currentTime, 0.05); },
+  setBright() { if (this.filter) this.filter.frequency.setTargetAtTime(350 + S.padBright * 32, E.ctx.currentTime, 0.1); },
+  makeVoice(k) {
+    const c = E.ctx;
+    const g = c.createGain(); g.gain.value = 0; g.connect(this.filter);
+    const oscs = [];
+    const root = 48 + k - (k >= 7 ? 12 : 0);
+    const notes = [[root - 12, 0.6, 'sine'], [root, 1, 'saw'], [root + 7, 0.75, 'saw'], [root + 12, 0.55, 'saw'], [root + 19, 0.25, 'triangle']];
+    for (const [n, amp, type] of notes) {
+      const f = 440 * Math.pow(2, (n - 69) / 12);
+      const dets = type === 'saw' ? [-9, 0, 9] : [0];
+      for (const d of dets) {
+        const o = c.createOscillator();
+        o.type = type === 'saw' ? 'sawtooth' : type;
+        o.frequency.value = f; o.detune.value = d;
+        const og = c.createGain(); og.gain.value = (amp * 0.07) / dets.length;
+        o.connect(og).connect(g); o.start(); oscs.push(o);
+      }
+    }
+    return { g, oscs };
+  },
+  release(v, xf) {
+    const now = E.ctx.currentTime;
+    v.g.gain.cancelScheduledValues(now);
+    v.g.gain.setValueAtTime(v.g.gain.value, now);
+    v.g.gain.linearRampToValueAtTime(0, now + xf);
+    v.oscs.forEach((o) => o.stop(now + xf + 0.1));
+    setTimeout(() => v.g.disconnect(), (xf + 0.5) * 1000);
+  },
+  async play(k, xf = 3) {
+    await E.init();
+    if (E.ctx.state !== 'running') await E.ctx.resume();
+    if (this.on && this.key === k) return;
+    const now = E.ctx.currentTime;
+    const v = this.makeVoice(k);
+    v.g.gain.setValueAtTime(0, now);
+    v.g.gain.linearRampToValueAtTime(1, now + xf);
+    if (this.voice) this.release(this.voice, xf);
+    this.voice = v; this.key = k; this.on = true;
+    Wake.on();
+  },
+  stop(xf = 3) {
+    if (this.voice) { this.release(this.voice, xf); this.voice = null; }
+    this.on = false;
+  },
+};
+
+/* ====================== tela ligada ====================== */
+const Wake = {
+  lock: null,
+  async on() {
+    try {
+      if ('wakeLock' in navigator && !this.lock && document.visibilityState === 'visible') {
+        this.lock = await navigator.wakeLock.request('screen');
+        this.lock.addEventListener('release', () => { this.lock = null; });
+      }
+    } catch (e) { /* sem suporte */ }
+  },
+};
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') Wake.on(); });
+
+/* ====================== importação de pistas ====================== */
+const FONE_RE = /click|clique|metr[oô]|guia|guide|cue|count|contagem/i;
+
+async function importFile(file) {
+  await E.init();
+  const ab = await file.arrayBuffer();
+  const audio = await new Promise((res, rej) => {
+    const p = E.ctx.decodeAudioData(ab, res, rej);
+    if (p && p.then) p.then(res, rej);
+  });
+  const len = audio.length, nc = audio.numberOfChannels;
+  const pcm = new Int16Array(len);
+  const chs = [];
+  for (let c = 0; c < nc; c++) chs.push(audio.getChannelData(c));
+  const k = 1 / nc;
+  for (let i = 0; i < len; i++) {
+    let s = 0;
+    for (let c = 0; c < nc; c++) s += chs[c][i];
+    s *= k;
+    pcm[i] = s >= 1 ? 32767 : s <= -1 ? -32768 : Math.round(s * 32767);
+  }
+  const id = uid();
+  await DB.put('pcm', { id, sr: audio.sampleRate, len, data: pcm.buffer });
+  const name = file.name.replace(/\.[^.]+$/, '').replace(/^\d+[\s._-]+/, '');
+  return { id, name, role: FONE_RE.test(name) ? 'fone' : 'vs', vol: 91, mute: false, solo: false, dur: len / audio.sampleRate };
+}
+
+/* ====================== navegação ====================== */
+function showView(v) {
+  document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
+  document.querySelectorAll('.view').forEach((s) => s.classList.toggle('active', s.id === 'view-' + v));
+  if (v === 'palco') renderPalco();
+  if (v === 'musicas') renderSongList();
+  if (v === 'setlists') renderSetlists();
+  if (v === 'ajustes') renderAjustes();
+  window.scrollTo(0, 0);
+}
+document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => showView(b.dataset.view)));
+
+/* ====================== PALCO ====================== */
+function activeList() {
+  const sl = State.setlists.find((s) => s.id === S.activeSetlist);
+  if (sl) return sl.songIds.map(songById).filter(Boolean);
+  return [...State.songs].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function renderPalco() {
+  const sel = $('#palco-setlist');
+  sel.innerHTML = '<option value="">Todas as músicas</option>' +
+    State.setlists.map((s) => `<option value="${s.id}" ${s.id === S.activeSetlist ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
+  $('#end-mode').value = S.endMode;
+
+  const list = activeList();
+  $('#palco-songs').innerHTML = list.length
+    ? list.map((s, i) => `<button class="chip ${E.song && E.song.id === s.id ? 'cur' : ''}" data-i="${i}"><span class="n">${i + 1}</span>${esc(s.name)}</button>`).join('')
+    : '<span class="hint">Nenhuma música. Cadastre na aba Músicas.</span>';
+
+  const s = E.song;
+  $('#now-title').textContent = s ? s.name : 'Nenhuma música carregada';
+  $('#now-meta').innerHTML = s
+    ? [s.bpm ? `<b>${esc(s.bpm)}</b> BPM` : '', s.key ? `Tom <b>${esc(s.key)}</b>` : '', s.beats ? `${esc(s.beats)}/4` : '', `${s.tracks.length} pistas`].filter(Boolean).join(' · ')
+    : 'Toque numa música acima para carregar';
+  $('#now-notes').textContent = s && s.notes ? s.notes : '';
+  $('#t-dur').textContent = fmt(E.duration);
+  $('#speed').value = Math.round(E.rate * 100);
+  $('#speed-val').textContent = Math.round(E.rate * 100) + '%';
+  renderMarkers();
+  renderPad();
+  renderMixer();
+}
+
+function renderMarkers() {
+  const s = E.song;
+  const mk = s ? [...(s.markers || [])].sort((a, b) => a.t - b.t) : [];
+  $('#marker-list').innerHTML = mk.map((m) => `<button class="mk" data-t="${m.t}">${esc(m.name)} <small>${fmt(m.t)}</small></button>`).join('');
+}
+function currentSection() {
+  const s = E.song;
+  if (!s) return null;
+  const mk = [...(s.markers || [])].sort((a, b) => a.t - b.t);
+  let a = 0, b = E.duration, name = 'Início';
+  for (let i = 0; i < mk.length; i++) {
+    if (mk[i].t <= E.pos + 0.01) { a = mk[i].t; name = mk[i].name; b = i + 1 < mk.length ? mk[i + 1].t : E.duration; }
+  }
+  if (mk.length && E.pos < mk[0].t) b = mk[0].t;
+  return { a, b, name };
+}
+function updateLoopBtn() {
+  const btn = $('#btn-loop');
+  btn.classList.toggle('on', !!E.loop);
+  btn.textContent = E.loop ? `🔁 Repetindo (toque p/ sair)` : '🔁 Repetir seção';
+}
+
+function renderPad() {
+  $('#pad-toggle').classList.toggle('on', Pad.on);
+  $('#pad-toggle').textContent = Pad.on ? `Pad: ${KEYS[Pad.key]} (toque p/ desligar)` : 'Pad: desligado';
+  $('#pad-follow').checked = S.padFollow;
+  $('#pad-vol').value = S.padVol;
+  $('#pad-bright').value = S.padBright;
+  $('#pad-keys').innerHTML = KEYS.map((k, i) => `<button data-k="${i}" class="${Pad.on && Pad.key === i ? 'cur' : ''}">${k}</button>`).join('');
+}
+
+function stripHtml(id, name, role, vol, extra = '') {
+  return `<div class="strip" data-id="${id}">
+    <div class="strip-top"><span class="tname">${esc(name)}</span><span class="role ${role}">${role === 'vs' ? 'PA' : role === 'fone' ? 'FONE' : 'MASTER'}</span><span class="db">${faderDb(vol)} dB</span></div>
+    <div class="strip-ctl">${extra}<input type="range" class="fader" min="0" max="100" value="${vol}"></div>
+    <div class="vu"><i></i></div></div>`;
+}
+function renderMixer() {
+  $('#masters').innerHTML =
+    stripHtml('_vs', 'VS (vai para a mesa)', 'master', S.vsVol) +
+    stripHtml('_fone', 'Fone (click + guia)', 'master', S.foneVol) +
+    stripHtml('_click', 'Click gerado / contagem', 'fone', S.clickVol);
+  const s = E.song;
+  $('#mixer').innerHTML = s && s.tracks.length
+    ? s.tracks.map((t) => stripHtml(t.id, t.name, t.role, t.vol,
+      `<button class="m ${t.mute ? 'on' : ''}">M</button>${t.role === 'vs' ? `<button class="s ${t.solo ? 'on' : ''}">S</button>` : ''}`)).join('')
+    : '<p class="hint">Carregue uma música para ver as pistas.</p>';
+  if (s) s.tracks.forEach((t) => { if (t.mute) $(`#mixer .strip[data-id="${t.id}"]`).classList.add('muted'); });
+}
+
+let saveTimer;
+function saveSongSoon(song) {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => DB.put('songs', song).catch(() => toast('Erro ao salvar mixagem')), 600);
+}
+
+function onFader(id, val) {
+  if (id === '_vs') { S.vsVol = val; saveS(); }
+  else if (id === '_fone') { S.foneVol = val; saveS(); }
+  else if (id === '_click') { S.clickVol = val; saveS(); }
+  else if (E.song) {
+    const t = E.song.tracks.find((x) => x.id === id);
+    if (t) { t.vol = val; saveSongSoon(E.song); }
+  }
+  applyGains();
+}
+
+async function loadSong(song, index) {
+  if (!song) return null;
+  loading(true, 'Carregando ' + song.name + '...');
+  try {
+    await E.load(song);
+    State.cur = song.id; State.curIndex = index;
+    if (Pad.on && S.padFollow) {
+      const k = parseKey(song.key);
+      if (k !== null) Pad.play(k, 4);
+    }
+  } catch (e) {
+    console.error(e); toast('Erro ao carregar: ' + e.message, 5000);
+  } finally { loading(false); }
+  renderPalco();
+  return song;
+}
+
+let confirmSwitchUntil = 0;
+function gotoSong(delta, force) {
+  const list = activeList();
+  if (!list.length) return null;
+  if (E.playing && !force) {
+    if (Date.now() > confirmSwitchUntil) {
+      confirmSwitchUntil = Date.now() + 2000;
+      toast(delta > 0 ? 'Tocando. Aperte de novo para ir à próxima' : 'Tocando. Aperte de novo para voltar');
+      return null;
+    }
+    E.stop();
+  }
+  confirmSwitchUntil = 0;
+  let i = E.song ? list.findIndex((s) => s.id === E.song.id) : -1;
+  i = i < 0 ? 0 : i + delta;
+  if (i < 0 || i >= list.length) { toast(delta > 0 ? 'Fim do setlist' : 'Início do setlist'); return null; }
+  return loadSong(list[i], i);
+}
+
+function onSongEnded() {
+  if (S.endMode === 'stop') return;
+  const p = gotoSong(+1, true);
+  if (p && S.endMode === 'play') p.then((s) => { if (s) E.play(); });
+}
+
+// eventos do palco
+$('#palco-setlist').addEventListener('change', (e) => { S.activeSetlist = e.target.value; saveS(); renderPalco(); });
+$('#end-mode').addEventListener('change', (e) => { S.endMode = e.target.value; saveS(); });
+$('#palco-songs').addEventListener('click', (e) => {
+  const b = e.target.closest('.chip'); if (!b) return;
+  const list = activeList(); const i = +b.dataset.i;
+  if (E.playing) {
+    if (Date.now() > confirmSwitchUntil || confirmSwitchUntil === 0 || b.dataset.confirm !== '1') {
+      document.querySelectorAll('.chip').forEach((c) => (c.dataset.confirm = ''));
+      b.dataset.confirm = '1';
+      confirmSwitchUntil = Date.now() + 2000;
+      toast('Tocando. Toque de novo para trocar de música');
+      return;
+    }
+    E.stop();
+  }
+  confirmSwitchUntil = 0;
+  loadSong(list[i], i);
+});
+$('#btn-play').addEventListener('click', () => (E.playing ? E.pause() : E.play()));
+$('#btn-stop').addEventListener('click', () => E.stop());
+$('#btn-prev').addEventListener('click', () => gotoSong(-1));
+$('#btn-next').addEventListener('click', () => gotoSong(+1));
+$('#btn-fade').addEventListener('click', () => { if (E.playing) E.fade(4); });
+$('#btn-panic').addEventListener('click', () => E.panic());
+
+let seeking = false;
+const seekEl = $('#seek');
+seekEl.addEventListener('input', () => { seeking = true; $('#t-pos').textContent = fmt(seekEl.value / 1000 * E.duration); });
+seekEl.addEventListener('change', () => { E.seek(seekEl.value / 1000 * E.duration); seeking = false; });
+
+$('#marker-list').addEventListener('click', (e) => {
+  const b = e.target.closest('.mk'); if (!b) return;
+  E.seek(+b.dataset.t);
+  if (E.loop) { const sec = currentSection(); if (sec) E.setLoop({ a: sec.a, b: sec.b }); }
+});
+$('#btn-mark').addEventListener('click', () => {
+  if (!E.song) return toast('Carregue uma música');
+  const t = Math.max(0, E.pos);
+  const name = prompt('Nome da seção em ' + fmt(t) + ':', 'Seção');
+  if (!name) return;
+  E.song.markers = E.song.markers || [];
+  E.song.markers.push({ name, t: Math.round(t * 100) / 100 });
+  saveSongSoon(E.song); renderMarkers();
+});
+function toggleLoop() {
+  if (!E.song) return;
+  if (E.loop) { E.setLoop(null); return; }
+  const sec = currentSection();
+  if (!sec || sec.b - sec.a < 0.5) return toast('Marque as seções da música primeiro');
+  E.setLoop({ a: sec.a, b: sec.b });
+  toast('Repetindo: ' + sec.name);
+}
+$('#btn-loop').addEventListener('click', toggleLoop);
+
+$('#speed').addEventListener('input', (e) => {
+  const r = +e.target.value / 100;
+  E.setRate(r); $('#speed-val').textContent = e.target.value + '%';
+  if (E.song) { E.song.rate = r; saveSongSoon(E.song); }
+});
+$('#speed-reset').addEventListener('click', () => {
+  E.setRate(1); $('#speed').value = 100; $('#speed-val').textContent = '100%';
+  if (E.song) { E.song.rate = 1; saveSongSoon(E.song); }
+});
+
+function togglePad() {
+  if (Pad.on) { Pad.stop(3); renderPad(); return; }
+  const k = E.song ? parseKey(E.song.key) : null;
+  Pad.play(k ?? Pad.key ?? 0, 3).then(renderPad);
+}
+$('#pad-toggle').addEventListener('click', togglePad);
+$('#pad-keys').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  Pad.play(+b.dataset.k, 3).then(renderPad);
+});
+$('#pad-follow').addEventListener('change', (e) => { S.padFollow = e.target.checked; saveS(); });
+$('#pad-vol').addEventListener('input', (e) => { S.padVol = +e.target.value; saveS(); Pad.setVol(); });
+$('#pad-bright').addEventListener('input', (e) => { S.padBright = +e.target.value; saveS(); Pad.setBright(); });
+
+const mixerRoot = $('#view-palco');
+mixerRoot.addEventListener('input', (e) => {
+  if (!e.target.classList.contains('fader')) return;
+  const strip = e.target.closest('.strip');
+  const val = +e.target.value;
+  strip.querySelector('.db').textContent = faderDb(val) + ' dB';
+  onFader(strip.dataset.id, val);
+});
+mixerRoot.addEventListener('dblclick', (e) => {
+  if (!e.target.classList.contains('fader')) return;
+  e.target.value = 91; e.target.dispatchEvent(new Event('input', { bubbles: true }));
+});
+$('#mixer').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b || !E.song) return;
+  const strip = b.closest('.strip');
+  const t = E.song.tracks.find((x) => x.id === strip.dataset.id); if (!t) return;
+  if (b.classList.contains('m')) { t.mute = !t.mute; b.classList.toggle('on', t.mute); strip.classList.toggle('muted', t.mute); }
+  if (b.classList.contains('s')) { t.solo = !t.solo; b.classList.toggle('on', t.solo); }
+  applyGains(); saveSongSoon(E.song);
+});
+
+// loop de interface (posição e medidores)
+function uiLoop() {
+  requestAnimationFrame(uiLoop);
+  if (!$('#view-palco').classList.contains('active')) return;
+  if (!seeking) {
+    $('#t-pos').textContent = fmt(E.pos);
+    seekEl.value = E.duration ? Math.max(0, E.pos) / E.duration * 1000 : 0;
+  }
+  const pb = $('#btn-play');
+  pb.textContent = E.playing ? '⏸' : '▶';
+  pb.classList.toggle('playing', E.playing);
+  const sec = currentSection();
+  document.querySelectorAll('#marker-list .mk').forEach((b) => b.classList.toggle('cur', !!sec && +b.dataset.t === sec.a && sec.name !== 'Início'));
+  const vu = (id, v) => {
+    const el = document.querySelector(`.strip[data-id="${id}"] .vu i`);
+    if (el) el.style.width = (100 - Math.min(100, Math.sqrt(v || 0) * 100)) + '%';
+  };
+  if (E.song) for (const t of E.song.tracks) vu(t.id, (E.peaks || {})[t.id]);
+  vu('_click', E.clickPeak);
+  const op = E.outPeaks || [];
+  const vsCh = chans(outCode('vs')), foneCh = chans(outCode('fone'));
+  vu('_vs', Math.max(0, ...vsCh.map((c) => op[c] || 0)));
+  vu('_fone', Math.max(0, ...foneCh.map((c) => op[c] || 0)));
+}
+
+/* ====================== MÚSICAS ====================== */
+let draft = null, draftNewPcm = [], draftRemovedPcm = [];
+
+function renderSongList() {
+  $('#song-browse').classList.remove('hidden');
+  $('#song-editor').classList.add('hidden');
+  const songs = [...State.songs].sort((a, b) => a.name.localeCompare(b.name));
+  $('#song-list').innerHTML = songs.length
+    ? songs.map((s) => `<div class="item"><div class="t"><b>${esc(s.name)}</b><small>${[s.bpm ? s.bpm + ' BPM' : '', s.key ? 'Tom ' + esc(s.key) : '', s.tracks.length + ' pistas'].filter(Boolean).join(' · ')}</small></div><button data-edit="${s.id}">Editar</button></div>`).join('')
+    : '<div class="empty">Nenhuma música ainda.<br>Toque em "+ Nova música" e adicione as pistas.</div>';
+}
+$('#song-list').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-edit]'); if (b) openSongEditor(songById(b.dataset.edit));
+});
+$('#btn-new-song').addEventListener('click', () => openSongEditor(null));
+
+function openSongEditor(song) {
+  draft = song ? clone(song) : { id: uid(), name: '', bpm: '', key: '', beats: 4, countIn: 0, clickOffset: 0, clickGen: false, notes: '', tracks: [], markers: [], rate: 1 };
+  draft._new = !song;
+  draftNewPcm = []; draftRemovedPcm = [];
+  $('#song-browse').classList.add('hidden');
+  $('#song-editor').classList.remove('hidden');
+  $('#ed-title').textContent = song ? 'Editar música' : 'Nova música';
+  $('#ed-name').value = draft.name;
+  $('#ed-bpm').value = draft.bpm;
+  $('#ed-key').value = draft.key;
+  $('#ed-beats').value = draft.beats || 4;
+  $('#ed-count').value = String(draft.countIn || 0);
+  $('#ed-offset').value = draft.clickOffset || 0;
+  $('#ed-click').checked = !!draft.clickGen;
+  $('#ed-notes').value = draft.notes || '';
+  $('#ed-delete').classList.toggle('hidden', !song);
+  renderDraftTracks(); renderDraftMarkers();
+  window.scrollTo(0, 0);
+}
+function renderDraftTracks() {
+  $('#ed-tracks').innerHTML = draft.tracks.length
+    ? draft.tracks.map((t, i) => `<div class="item" data-i="${i}">
+        <input type="text" class="grow tr-name" value="${esc(t.name)}">
+        <select class="tr-role"><option value="vs" ${t.role === 'vs' ? 'selected' : ''}>PA</option><option value="fone" ${t.role === 'fone' ? 'selected' : ''}>Fone</option></select>
+        <small class="hint">${fmt(t.dur)}</small>
+        <button class="tr-up">↑</button><button class="tr-del danger">✕</button></div>`).join('')
+    : '<div class="empty">Nenhuma pista ainda.</div>';
+}
+function renderDraftMarkers() {
+  const mk = [...(draft.markers || [])].sort((a, b) => a.t - b.t);
+  draft.markers = mk;
+  $('#ed-markers').innerHTML = mk.length
+    ? mk.map((m, i) => `<div class="item" data-i="${i}"><input type="text" class="grow mk-name" value="${esc(m.name)}"><input type="text" class="w80 mk-time" value="${fmt(m.t)}${(m.t % 1) ? '.' + String(Math.round((m.t % 1) * 100)).padStart(2, '0') : ''}"><button class="mk-del danger">✕</button></div>`).join('')
+    : '<p class="hint">Nenhuma seção. Você também pode marcar durante a música, no Palco.</p>';
+}
+$('#ed-tracks').addEventListener('input', (e) => {
+  const it = e.target.closest('.item'); if (!it) return;
+  const t = draft.tracks[+it.dataset.i];
+  if (e.target.classList.contains('tr-name')) t.name = e.target.value;
+});
+$('#ed-tracks').addEventListener('change', (e) => {
+  const it = e.target.closest('.item'); if (!it) return;
+  if (e.target.classList.contains('tr-role')) draft.tracks[+it.dataset.i].role = e.target.value;
+});
+$('#ed-tracks').addEventListener('click', (e) => {
+  const it = e.target.closest('.item'); if (!it) return;
+  const i = +it.dataset.i;
+  if (e.target.classList.contains('tr-del')) {
+    if (!confirm('Remover a pista "' + draft.tracks[i].name + '"?')) return;
+    draftRemovedPcm.push(draft.tracks[i].id); draft.tracks.splice(i, 1); renderDraftTracks();
+  }
+  if (e.target.classList.contains('tr-up') && i > 0) {
+    [draft.tracks[i - 1], draft.tracks[i]] = [draft.tracks[i], draft.tracks[i - 1]]; renderDraftTracks();
+  }
+});
+$('#ed-markers').addEventListener('change', (e) => {
+  const it = e.target.closest('.item'); if (!it) return;
+  const m = draft.markers[+it.dataset.i];
+  if (e.target.classList.contains('mk-name')) m.name = e.target.value;
+  if (e.target.classList.contains('mk-time')) { const t = parseTime(e.target.value); if (isFinite(t)) m.t = t; renderDraftMarkers(); }
+});
+$('#ed-markers').addEventListener('click', (e) => {
+  const it = e.target.closest('.item'); if (!it) return;
+  if (e.target.classList.contains('mk-del')) { draft.markers.splice(+it.dataset.i, 1); renderDraftMarkers(); }
+});
+$('#ed-mk-add').addEventListener('click', () => {
+  const name = $('#ed-mk-name').value.trim() || 'Seção';
+  const t = parseTime($('#ed-mk-time').value);
+  if (!isFinite(t)) return toast('Tempo inválido. Use o formato 1:23');
+  draft.markers.push({ name, t });
+  $('#ed-mk-name').value = ''; $('#ed-mk-time').value = '';
+  renderDraftMarkers();
+});
+
+$('#ed-files').addEventListener('change', async (e) => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  if (!files.length) return;
+  let ok = 0;
+  for (let i = 0; i < files.length; i++) {
+    loading(true, `Importando ${i + 1} de ${files.length}:\n${files[i].name}`);
+    try {
+      const t = await importFile(files[i]);
+      draft.tracks.push(t); draftNewPcm.push(t.id); ok++;
+    } catch (err) {
+      console.error(err);
+      toast('Não consegui abrir ' + files[i].name, 4000);
+    }
+  }
+  loading(false);
+  renderDraftTracks();
+  if (ok) toast(ok + (ok > 1 ? ' pistas adicionadas' : ' pista adicionada'));
+});
+
+async function closeEditorDiscard() {
+  for (const id of draftNewPcm) await DB.del('pcm', id).catch(() => {});
+  draft = null; draftNewPcm = []; draftRemovedPcm = [];
+  renderSongList();
+}
+$('#ed-cancel').addEventListener('click', closeEditorDiscard);
+$('#ed-save').addEventListener('click', async () => {
+  const name = $('#ed-name').value.trim();
+  if (!name) return toast('Dê um nome para a música');
+  Object.assign(draft, {
+    name,
+    bpm: +$('#ed-bpm').value || '',
+    key: $('#ed-key').value.trim(),
+    beats: Math.max(1, Math.min(12, +$('#ed-beats').value || 4)),
+    countIn: +$('#ed-count').value || 0,
+    clickOffset: +$('#ed-offset').value || 0,
+    clickGen: $('#ed-click').checked,
+    notes: $('#ed-notes').value.trim(),
+  });
+  if ((draft.clickGen || draft.countIn) && !draft.bpm) return toast('Para click ou contagem, informe o BPM');
+  delete draft._new;
+  for (const id of draftRemovedPcm) await DB.del('pcm', id).catch(() => {});
+  await DB.put('songs', draft);
+  const i = State.songs.findIndex((s) => s.id === draft.id);
+  if (i >= 0) State.songs[i] = draft; else State.songs.push(draft);
+  const wasLoaded = E.song && E.song.id === draft.id;
+  const saved = draft;
+  draft = null; draftNewPcm = []; draftRemovedPcm = [];
+  toast('Música salva');
+  if (wasLoaded && !E.playing) await loadSong(saved, State.curIndex);
+  else if (wasLoaded) toast('Salva. As mudanças entram quando você recarregar a música.');
+  renderSongList();
+});
+$('#ed-delete').addEventListener('click', async () => {
+  if (!draft) return;
+  if (!confirm('Excluir a música "' + draft.name + '" e todas as pistas dela deste aparelho? Não dá para desfazer.')) return;
+  const song = songById(draft.id);
+  if (E.song && E.song.id === draft.id) {
+    if (E.playing) return toast('Pare a música antes de excluir');
+    E.song = null; E.duration = 0; E.send({ type: 'load', tracks: [], duration: 0 });
+  }
+  const ids = new Set([...(song ? song.tracks.map((t) => t.id) : []), ...draftNewPcm]);
+  for (const id of ids) await DB.del('pcm', id).catch(() => {});
+  await DB.del('songs', draft.id);
+  State.songs = State.songs.filter((s) => s.id !== draft.id);
+  for (const sl of State.setlists) {
+    if (sl.songIds.includes(draft.id)) { sl.songIds = sl.songIds.filter((x) => x !== draft.id); await DB.put('setlists', sl); }
+  }
+  draft = null;
+  toast('Música excluída');
+  renderSongList();
+});
+
+/* ====================== SETLISTS ====================== */
+let slDraft = null;
+function renderSetlists() {
+  $('#setlist-browse').classList.remove('hidden');
+  $('#setlist-editor').classList.add('hidden');
+  $('#setlist-list').innerHTML = State.setlists.length
+    ? State.setlists.map((s) => `<div class="item"><div class="t"><b>${esc(s.name)}</b><small>${s.songIds.length} ${s.songIds.length === 1 ? "música" : "músicas"}${s.id === S.activeSetlist ? ' · <span style="color:var(--ok)">no palco</span>' : ''}</small></div>
+        <button data-use="${s.id}">Usar</button><button data-edit="${s.id}">Editar</button></div>`).join('')
+    : '<div class="empty">Nenhum setlist.<br>Crie um com a ordem das músicas do culto.</div>';
+}
+$('#setlist-list').addEventListener('click', (e) => {
+  const u = e.target.closest('[data-use]');
+  if (u) { S.activeSetlist = u.dataset.use; saveS(); toast('Setlist no palco'); showView('palco'); return; }
+  const b = e.target.closest('[data-edit]');
+  if (b) openSetlistEditor(State.setlists.find((s) => s.id === b.dataset.edit));
+});
+$('#btn-new-setlist').addEventListener('click', () => openSetlistEditor(null));
+function openSetlistEditor(sl) {
+  slDraft = sl ? clone(sl) : { id: uid(), name: '', songIds: [] };
+  slDraft._new = !sl;
+  $('#setlist-browse').classList.add('hidden');
+  $('#setlist-editor').classList.remove('hidden');
+  $('#sl-name').value = slDraft.name;
+  $('#sl-delete').classList.toggle('hidden', !sl);
+  renderSlDraft();
+}
+function renderSlDraft() {
+  $('#sl-songs').innerHTML = slDraft.songIds.length
+    ? slDraft.songIds.map((id, i) => { const s = songById(id); return `<div class="item" data-i="${i}"><div class="t"><b>${i + 1}. ${esc(s ? s.name : '?')}</b><small>${s && s.key ? 'Tom ' + esc(s.key) : ''}${s && s.bpm ? ' · ' + s.bpm + ' BPM' : ''}</small></div><button class="up">↑</button><button class="down">↓</button><button class="rm danger">✕</button></div>`; }).join('')
+    : '<div class="empty">Adicione músicas abaixo.</div>';
+  const lib = [...State.songs].sort((a, b) => a.name.localeCompare(b.name));
+  $('#sl-library').innerHTML = lib.length
+    ? lib.map((s) => `<div class="item"><div class="t"><b>${esc(s.name)}</b></div><button data-add="${s.id}">+ Adicionar</button></div>`).join('')
+    : '<p class="hint">Cadastre músicas na aba Músicas primeiro.</p>';
+}
+$('#sl-songs').addEventListener('click', (e) => {
+  const it = e.target.closest('.item'); if (!it) return;
+  const i = +it.dataset.i, a = slDraft.songIds;
+  if (e.target.classList.contains('up') && i > 0) [a[i - 1], a[i]] = [a[i], a[i - 1]];
+  if (e.target.classList.contains('down') && i < a.length - 1) [a[i + 1], a[i]] = [a[i], a[i + 1]];
+  if (e.target.classList.contains('rm')) a.splice(i, 1);
+  renderSlDraft();
+});
+$('#sl-library').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-add]'); if (!b) return;
+  slDraft.songIds.push(b.dataset.add); renderSlDraft(); toast('Adicionada');
+});
+$('#sl-cancel').addEventListener('click', () => { slDraft = null; renderSetlists(); });
+$('#sl-save').addEventListener('click', async () => {
+  const name = $('#sl-name').value.trim();
+  if (!name) return toast('Dê um nome para o setlist');
+  slDraft.name = name;
+  const isNew = slDraft._new; delete slDraft._new;
+  await DB.put('setlists', slDraft);
+  const i = State.setlists.findIndex((s) => s.id === slDraft.id);
+  if (i >= 0) State.setlists[i] = slDraft; else State.setlists.push(slDraft);
+  if (isNew) { S.activeSetlist = slDraft.id; saveS(); }
+  slDraft = null; toast('Setlist salvo'); renderSetlists();
+});
+$('#sl-delete').addEventListener('click', async () => {
+  if (!confirm('Excluir o setlist "' + slDraft.name + '"? As músicas continuam salvas.')) return;
+  await DB.del('setlists', slDraft.id);
+  State.setlists = State.setlists.filter((s) => s.id !== slDraft.id);
+  if (S.activeSetlist === slDraft.id) { S.activeSetlist = ''; saveS(); }
+  slDraft = null; renderSetlists();
+});
+
+/* ====================== AJUSTES ====================== */
+function fixOutSettings() {
+  const vsOpts = E.nOut >= 4 ? ['1', '12', '34'] : ['1', '12'];
+  const foneOpts = E.nOut >= 4 ? ['2', '34', '12'] : ['2', '12'];
+  if (!vsOpts.includes(S.vsOut)) S.vsOut = '1';
+  if (!foneOpts.includes(S.foneOut)) S.foneOut = E.nOut >= 4 ? '34' : '2';
+  saveS();
+}
+const outLabel = (c) => c.length === 1 ? 'Out ' + c : 'Out ' + c[0] + ' e ' + c[1];
+async function renderAjustes() {
+  $('#app-version').textContent = APP_VERSION;
+  const st = $('#audio-status');
+  if (!E.ready) {
+    st.innerHTML = '<span class="warnc">Áudio ainda não ativado.</span> Toque em "Ativar áudio" (com a Scarlett já ligada).';
+    $('#btn-audio-on').classList.remove('hidden');
+  } else {
+    const c = E.ctx;
+    st.innerHTML = `Saídas que o aparelho mostra: <b class="${E.maxCh >= 4 ? 'okc' : 'warnc'}">${E.maxCh}</b> · usando <b>${E.nOut}</b><br>
+      Taxa: ${c.sampleRate} Hz · Latência: ${Math.round(((c.baseLatency || 0) + (c.outputLatency || 0)) * 1000)} ms<br>
+      Estado: ${c.state === 'running' ? '<span class="okc">rodando</span>' : c.state}`;
+    $('#btn-audio-on').classList.add('hidden');
+  }
+  const vsOpts = E.nOut >= 4 ? ['1', '12', '34'] : ['1', '12'];
+  const foneOpts = E.nOut >= 4 ? ['2', '34', '12'] : ['2', '12'];
+  $('#out-vs').innerHTML = vsOpts.map((o) => `<option value="${o}" ${o === S.vsOut ? 'selected' : ''}>${outLabel(o)}</option>`).join('');
+  $('#out-fone').innerHTML = foneOpts.map((o) => `<option value="${o}" ${o === S.foneOut ? 'selected' : ''}>${outLabel(o)}</option>`).join('');
+  $('#rehearsal').checked = S.rehearsal;
+  $('#out-tests').innerHTML = Array.from({ length: E.ready ? E.nOut : 2 }, (_, i) => `<button class="small" data-beep="${i}">Bip Out ${i + 1}</button>`).join('');
+
+  const ss = $('#storage-status');
+  try {
+    const est = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate() : null;
+    const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false;
+    ss.innerHTML = (est ? `Usado: <b>${(est.usage / 1048576).toFixed(0)} MB</b> de ~${(est.quota / 1073741824).toFixed(1)} GB disponíveis<br>` : '') +
+      `${State.songs.length} músicas · ${State.setlists.length} setlists<br>` +
+      (persisted ? '<span class="okc">Armazenamento protegido contra limpeza automática</span>' : '<span class="warnc">Armazenamento não protegido.</span> Instale o app na Tela de Início para o iPhone não apagar as músicas.');
+  } catch (e) { ss.textContent = ''; }
+}
+$('#btn-audio-on').addEventListener('click', async () => { await E.init(); await E.ctx.resume(); renderAjustes(); });
+$('#out-vs').addEventListener('change', (e) => { S.vsOut = e.target.value; saveS(); applyRouting(); });
+$('#out-fone').addEventListener('change', (e) => { S.foneOut = e.target.value; saveS(); applyRouting(); });
+$('#rehearsal').addEventListener('change', (e) => { S.rehearsal = e.target.checked; saveS(); applyRouting(); });
+$('#out-tests').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-beep]'); if (!b) return;
+  await E.init(); await E.ctx.resume();
+  const ch = +b.dataset.beep, c = E.ctx, now = c.currentTime;
+  const o = c.createOscillator(); o.frequency.value = 330 + ch * 220;
+  const g = c.createGain(); g.gain.setValueAtTime(0, now); g.gain.linearRampToValueAtTime(0.3, now + 0.02); g.gain.setValueAtTime(0.3, now + 0.5); g.gain.linearRampToValueAtTime(0, now + 0.6);
+  g.channelCount = 1; g.channelCountMode = 'explicit';
+  o.connect(g).connect(E.merger, 0, ch); o.start(now); o.stop(now + 0.65);
+  renderAjustes();
+});
+
+/* ====================== trava anti-toque ====================== */
+let lockTimer = null, lockStart = 0;
+$('#btn-lock').addEventListener('click', () => $('#lock-overlay').classList.remove('hidden'));
+const lockEl = $('#lock-overlay');
+function lockDown(e) {
+  e.preventDefault(); lockStart = performance.now();
+  const step = () => {
+    const p = (performance.now() - lockStart) / 1000;
+    $('#lock-progress').style.width = Math.min(100, p * 100) + '%';
+    if (p >= 1) { lockEl.classList.add('hidden'); lockUp(); return; }
+    lockTimer = requestAnimationFrame(step);
+  };
+  lockTimer = requestAnimationFrame(step);
+}
+function lockUp() { cancelAnimationFrame(lockTimer); $('#lock-progress').style.width = '0'; }
+lockEl.addEventListener('pointerdown', lockDown);
+lockEl.addEventListener('pointerup', lockUp);
+lockEl.addEventListener('pointercancel', lockUp);
+lockEl.addEventListener('pointerleave', lockUp);
+
+/* ====================== pedal / teclado ====================== */
+document.addEventListener('keydown', (e) => {
+  const tag = (e.target.tagName || '').toLowerCase();
+  if (tag === 'input' && e.target.type !== 'range' && e.target.type !== 'checkbox') return;
+  if (tag === 'textarea' || tag === 'select') return;
+  const k = e.key;
+  if (k === ' ' || k === 'Enter') { e.preventDefault(); E.playing ? E.pause() : E.play(); }
+  else if (k === 'ArrowRight' || k === 'ArrowDown' || k === 'PageDown') { e.preventDefault(); gotoSong(+1); }
+  else if (k === 'ArrowLeft' || k === 'ArrowUp' || k === 'PageUp') { e.preventDefault(); gotoSong(-1); }
+  else if (k === 'f' || k === 'F') { if (E.playing) E.fade(4); }
+  else if (k === 'p' || k === 'P') togglePad();
+  else if (k === 'r' || k === 'R') toggleLoop();
+});
+
+/* ====================== início ====================== */
+// ativa o áudio no primeiro toque (o iPhone exige um toque do usuário)
+document.addEventListener('pointerdown', function first() {
+  document.removeEventListener('pointerdown', first, true);
+  E.init().then(() => E.ctx.resume()).catch(() => {});
+  Wake.on();
+}, true);
+
+(async function start() {
+  try {
+    await DB.open();
+    State.songs = await DB.all('songs');
+    State.setlists = await DB.all('setlists');
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  } catch (e) {
+    toast('Erro ao abrir o banco de dados: ' + e.message, 6000);
+  }
+  renderPalco();
+  requestAnimationFrame(uiLoop);
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+})();
