@@ -86,10 +86,13 @@
       <div class="panel-head">
         <button id="pad-toggle" class="toggle big">Pad: desligado</button>
         <label class="chk"><input type="checkbox" id="pad-follow"> Seguir tom da música</label>
+        <button id="pad-mix-btn" class="iconbtn padmix-btn" aria-label="Abrir o Pad Mix" title="Pad Mix"><svg viewBox="0 0 24 24"><path d="M5 3v8M5 15v6M12 3v4M12 11v10M19 3v10M19 17v4" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/><rect x="2.5" y="11" width="5" height="4" rx="1"/><rect x="9.5" y="7" width="5" height="4" rx="1"/><rect x="16.5" y="13" width="5" height="4" rx="1"/></svg></button>
       </div>
       <div id="pad-keys" class="pad-keys"></div>
+      <div id="padmix-wrap" class="hidden">
       <div class="padmix-head"><b>Pad Mix</b><small class="hint">misture até 4 timbres · Filtro: abra para dar brilho (ex.: no refrão)</small><button id="pad-manage" class="small">Meus pads</button></div>
       <div id="padmix" class="padmix"></div>
+      </div>
       <div class="row">
         <label>Volume geral do pad</label><input type="range" id="pad-vol" min="0" max="100" class="grow">
       </div>

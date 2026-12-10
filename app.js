@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.8.2';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -137,6 +137,43 @@ const E = {
   },
 
   send(m, transfer) { if (this.node) this.node.port.postMessage(m, transfer || []); },
+
+  // iPhone: ao conectar/desconectar a interface (ex.: Scarlett em 44.1 kHz), o Safari pode continuar na taxa antiga
+  // e a música sai acelerada ou lenta. Aqui o app confere a taxa do aparelho e, se mudou, recria o áudio.
+  rateCheckAt: 0, hwRate: 0,
+  async checkRate(force) {
+    if (!this.ready || this.rebuilding) return false;
+    const now = Date.now();
+    if (!force && now - this.rateCheckAt < 4000) return false;
+    this.rateCheckAt = now;
+    let hw = 0;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      const t = new AC(); hw = t.sampleRate; await t.close();
+    } catch (e) { return false; }
+    this.hwRate = hw;
+    if (hw && Math.abs(hw - this.ctx.sampleRate) > 1) {
+      if (this.playing) return false; // nunca mexe no meio da música; ajusta quando parar
+      await this.rebuild();
+      toast(`A saída de áudio mudou (${hw} Hz). Áudio reajustado.`, 4000);
+      return true;
+    }
+    return false;
+  },
+  async rebuild() {
+    this.rebuilding = true;
+    const song = this.song, pos = Math.max(0, this.pos), padKey = Pad.on ? Pad.key : null;
+    try { await this.ctx.close(); } catch (e) { /* já fechado */ }
+    this.ctx = null; this.node = null; this.merger = null; this.ready = false; this.initing = null; this.playing = false;
+    Pad.layers = []; Pad.on = false; Pad.key = null;
+    if (typeof PadBank !== 'undefined') PadBank.cache.clear();
+    try {
+      await this.init();
+      if (song) { await this.load(song); if (pos) this.seek(pos); }
+      if (padKey !== null) await Pad.play(padKey, 1);
+    } finally { this.rebuilding = false; }
+    renderPalco();
+  },
 
   onMsg(m) {
     if (m.type === 'pos') {
@@ -607,7 +644,7 @@ function renderPalco() {
   const s = E.song;
   $('#now-title').textContent = s ? s.name : 'Nenhuma música carregada';
   $('#now-meta').innerHTML = s
-    ? [s.bpm ? `<b>${esc(s.bpm)}</b> BPM` : '', s.key ? `Tom <b>${esc(s.key)}</b>` : '', s.beats ? `${esc(s.beats)}/4` : '', `${s.tracks.length} pistas`].filter(Boolean).join(' · ')
+    ? [s.bpm ? `<b>${esc(s.bpm)}</b> BPM` : '', E.rate !== 1 ? `<b class="ratewarn">andamento ${Math.round(E.rate * 100)}%</b>` : '', s.key ? `Tom <b>${esc(s.key)}</b>` : '', s.beats ? `${esc(s.beats)}/4` : '', `${s.tracks.length} pistas`].filter(Boolean).join(' · ')
     : 'Toque numa música acima para carregar';
   $('#now-notes').textContent = s && s.notes ? s.notes : '';
   $('#t-dur').textContent = fmt(E.duration);
@@ -975,6 +1012,7 @@ function toggleLoop() {
 }
 $('#btn-loop').addEventListener('click', toggleLoop);
 
+$('#speed').addEventListener('change', () => renderPalco());
 $('#speed').addEventListener('input', (e) => {
   const r = +e.target.value / 100;
   E.setRate(r); $('#speed-val').textContent = e.target.value + '%';
@@ -983,6 +1021,7 @@ $('#speed').addEventListener('input', (e) => {
 $('#speed-reset').addEventListener('click', () => {
   E.setRate(1); $('#speed').value = 100; $('#speed-val').textContent = '100%';
   if (E.song) { E.song.rate = 1; saveSongSoon(E.song); }
+  renderPalco();
 });
 
 function togglePad() {
@@ -1325,7 +1364,7 @@ async function renderAjustes() {
   } else {
     const c = E.ctx;
     st.innerHTML = `Saídas que o aparelho mostra: <b class="${E.maxCh >= 4 ? 'okc' : 'warnc'}">${E.maxCh}</b> · usando <b>${E.nOut}</b><br>
-      Taxa: ${c.sampleRate} Hz · Latência: ${Math.round(((c.baseLatency || 0) + (c.outputLatency || 0)) * 1000)} ms<br>
+      Taxa do app: ${c.sampleRate} Hz${E.hwRate && E.hwRate !== c.sampleRate ? ` · <span class="warnc">aparelho: ${E.hwRate} Hz (vai reajustar)</span>` : ''} · Latência: ${Math.round(((c.baseLatency || 0) + (c.outputLatency || 0)) * 1000)} ms<br>
       Estado: ${c.state === 'running' ? '<span class="okc">rodando</span>' : c.state}`;
     $('#btn-audio-on').classList.add('hidden');
   }
@@ -1450,6 +1489,11 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'p' || k === 'P') togglePad();
   else if (k === 'r' || k === 'R') toggleLoop();
 });
+
+/* ====================== taxa de áudio do aparelho ====================== */
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') E.checkRate(true); });
+if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', () => setTimeout(() => E.checkRate(true), 800));
+setInterval(() => { if (document.visibilityState === 'visible' && !E.playing) E.checkRate(); }, 5000);
 
 /* ====================== toque no iPhone ====================== */
 document.addEventListener('touchstart', () => {}, { passive: true }); // ativa o efeito de toque nos botões

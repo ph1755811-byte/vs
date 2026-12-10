@@ -284,3 +284,16 @@ $('#padset-files').addEventListener('change', async (e) => {
     toast(`Set "${r.set.name}" pronto e colocado no canal BASE`);
   }
 });
+
+// ícone ao lado de "Seguir tom da música": abre e fecha o Pad Mix
+function showPadMix(open) {
+  S.padMixOpen = open; saveS();
+  $('#padmix-wrap').classList.toggle('hidden', !open);
+  $('#pad-mix-btn').classList.toggle('active', open);
+  $('#pad-mix-btn').setAttribute('aria-label', open ? 'Fechar o Pad Mix' : 'Abrir o Pad Mix');
+}
+$('#pad-mix-btn').addEventListener('click', () => {
+  showPadMix(!S.padMixOpen);
+  if (S.padMixOpen) $('#padmix-wrap').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+});
+showPadMix(!!S.padMixOpen);

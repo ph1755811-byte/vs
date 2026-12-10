@@ -280,3 +280,12 @@ button{touch-action:manipulation;-webkit-user-select:none;user-select:none}
 .pch-meter i:nth-child(4){height:12px}.pch-meter i:nth-child(5){height:15px}.pch-meter i:nth-child(6){height:18px}
 .pch-meter i.on{background:#2fd15b}
 .pch-meter i:nth-child(6).on{background:#e8d23a}
+
+.padmix-btn{margin-left:auto;border:1px solid var(--line);background:var(--panel2)}
+.padmix-btn.active{background:var(--warn);border-color:var(--warn);color:#2a1a00}
+.padmix-btn svg rect{fill:currentColor}
+.panel.pad .panel-head{flex-wrap:nowrap;gap:8px}
+.panel.pad .panel-head .chk{margin:0;flex:1;min-width:0;font-size:13px;line-height:1.2}
+.panel.pad #pad-toggle{flex:none;padding:8px 12px}
+
+.ratewarn{color:var(--warn)!important}
