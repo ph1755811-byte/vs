@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.0.1';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -312,7 +312,7 @@ if (!Array.isArray(S.padLayers) || S.padLayers.length !== 4) {
     { src: 'syn:reverse', vol: 0, cut: 50 },
   ];
 }
-const SAMPLE_TONE = { cut: 3500, lfo: 0, lfoRate: 0.05, dry: 1, wet: 0.25 }; // pads gravados: já vêm com ambiência
+const SAMPLE_TONE = { cut: 9000, lfo: 0, lfoRate: 0.05, dry: 1, wet: 0.25 }; // pads gravados: já vêm com ambiência
 function layerTone(src) {
   if (String(src).startsWith('syn:')) return PAD_PRESETS[src.slice(4)] || PAD_PRESETS.warm;
   return SAMPLE_TONE;
