@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.1.1';
+const APP_VERSION = '2.1.2';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -1075,6 +1075,14 @@ $('#marker-list').addEventListener('click', (e) => {
   if (E.loop) { const sec = currentSection(); if (sec) E.setLoop({ a: sec.a, b: sec.b }); }
 });
 const PART_NAMES = ['INTRO', 'VERSO A', 'VERSO B', 'PRÉ-REFRÃO', 'REFRÃO', 'PONTE', 'FINAL'];
+// coloca o tempo no início do compasso mais próximo. lag = atraso de quem aperta depois da virada
+function snapToBar(t, bpm, beats, off, lag = 0) {
+  bpm = +bpm; beats = +beats || 4; off = +off || 0;
+  if (!(bpm > 0)) return Math.max(0, Math.round((t - lag) * 100) / 100);
+  const bar = (60 / bpm) * beats;
+  const n = Math.round((t - lag - off) / bar);
+  return Math.max(0, Math.round((off + n * bar) * 100) / 100);
+}
 let sheetTime = 0, sheetMode = 'add';
 $('#sheet-grid').innerHTML = PART_NAMES.map((n) => `<button data-part="${n}" style="--c:${secColor(n)}">${n}</button>`).join('');
 function openPartSheet(mode, t) {
@@ -1099,7 +1107,11 @@ function setPartName(name) {
   $('#sheet').classList.add('hidden');
   toast(`${name} em ${fmt(sheetTime)}`);
 }
-$('#btn-mark').addEventListener('click', () => openPartSheet('add', E.pos));
+$('#btn-mark').addEventListener('click', () => {
+  if (!E.song) return toast('Carregue uma música');
+  const s = E.song; // ajusta ao início do compasso (descontando o atraso do toque, se estava tocando)
+  openPartSheet('add', snapToBar(E.pos, s.bpm, s.beats, s.clickOffset, E.playing ? 0.35 : 0));
+});
 $('#sheet-cancel').addEventListener('click', () => $('#sheet').classList.add('hidden'));
 $('#sheet-custom').addEventListener('click', () => {
   const cur = E.song && (E.song.markers || []).find((x) => Math.abs(x.t - sheetTime) < 0.05);
@@ -1372,6 +1384,17 @@ $('#ed-save').addEventListener('click', async () => {
     notes: $('#ed-notes').value.trim(),
   });
   if ((draft.clickGen || draft.countIn) && !draft.bpm) return toast('Para click ou contagem, informe o BPM');
+  // partes fora do compasso vão para o início do compasso mais próximo
+  let snapped = 0;
+  if (draft.bpm && draft.markers && draft.markers.length) {
+    const seen = new Set();
+    draft.markers = draft.markers.map((m) => {
+      const t = m.t <= 0.05 ? 0 : snapToBar(m.t, draft.bpm, draft.beats, draft.clickOffset); // o começo fica no 0:00
+      if (Math.abs(t - m.t) > 0.02) snapped++;
+      return { ...m, t };
+    }).filter((m) => { const k = m.t.toFixed(2); if (seen.has(k)) return false; seen.add(k); return true; })
+      .sort((a, b) => a.t - b.t);
+  }
   delete draft._new;
   for (const id of draftRemovedPcm) await DB.del('pcm', id).catch(() => {});
   await DB.put('songs', draft);
@@ -1380,7 +1403,7 @@ $('#ed-save').addEventListener('click', async () => {
   const wasLoaded = E.song && E.song.id === draft.id;
   const saved = draft;
   draft = null; draftNewPcm = []; draftRemovedPcm = [];
-  toast('Música salva');
+  toast(snapped ? `Música salva · ${snapped} ${snapped === 1 ? 'parte ajustada' : 'partes ajustadas'} ao compasso` : 'Música salva');
   if (!E.playing) {
     // abre direto no Palco para ver as faixas
     const idx = activeList().findIndex((x) => x.id === saved.id);
@@ -1394,6 +1417,7 @@ $('#ed-save').addEventListener('click', async () => {
 // exclui a música, as pistas dela e tira dos setlists
 async function deleteSong(id, extraPcm = []) {
   const song = songById(id);
+  clearTimeout(saveTimer); // não deixa um salvamento pendente "ressuscitar" a música
   const name = song ? song.name : (draft && draft.name) || 'música';
   if (!confirm(`Excluir a música "${name}" e todas as pistas dela deste aparelho? Não dá para desfazer.`)) return false;
   if (E.song && E.song.id === id) {
