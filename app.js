@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.3.2';
+const APP_VERSION = '1.3.3';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -671,10 +671,24 @@ function renderPad() {
 }
 
 // cor de cada faixa (a mesma no mixer e na tela de faixas)
-const TRACK_COLORS = ['#e05d5d', '#d16fa0', '#c25bd6', '#8e7cf0', '#5c8df0', '#3fb6c9', '#4fbf8a', '#8fa040', '#c9c24a', '#e8a33a'];
-function trackColor(t, i) {
-  if (t.role === 'fone') return /click|clique|metr/i.test(t.name) ? '#f08a24' : '#e8b04a';
-  return TRACK_COLORS[i % TRACK_COLORS.length];
+// cor por família de instrumento (a ordem importa: a primeira que bater vale)
+const TRACK_FAMILIES = [
+  { name: 'Click', color: '#f08a24', re: /click|clique|metr[oô]/i },
+  { name: 'Guia', color: '#e8b04a', re: /guia|guide|cue|count|contagem/i },
+  { name: 'Bateria e percussão', color: '#e05d5d', re: /drum|bateria|batera|kick|bumbo|snare|caixa|hi.?hat|\bhat|perc|cymbal|prato|shaker|tamb|conga|cajon|\btoms?\b|\bloop/i },
+  { name: 'Baixo', color: '#5c8df0', re: /bass|baixo|\bsub\b|contrabaixo/i },
+  { name: 'Pads e ambiência', color: '#d16fa0', re: /pad|ambi|atmos|\bfx|efeito|swell|riser|texture|textura|drone/i },
+  { name: 'Teclas', color: '#8e7cf0', re: /key|tecla|teclado|piano|rhodes|organ|[oó]rg[aã]o|synth|sint|wurli|clav/i },
+  { name: 'Guitarras e violões', color: '#4fbf8a', re: /guit|gtr|\b[ea]g\s*\d*\b|viol[aã]o|acoustic|electric|ukulele|banjo|mandolin|cavaco/i },
+  { name: 'Cordas', color: '#3fb6c9', re: /string|cordas?\b|violin|violino|viola\b|cello|orq|orch/i },
+  { name: 'Vozes', color: '#c9c24a', re: /vox|voz|vocal|choir|coral|coro|\bbv|back|harmon/i },
+  { name: 'Metais e sopros', color: '#e8a33a', re: /brass|horn|metal|sax|trump|trompete|trombone|flute|flauta|sopro|wind/i },
+];
+function trackFamily(t) {
+  return TRACK_FAMILIES.find((f) => f.re.test(t.name)) || { name: 'Outros', color: '#8fa040' };
+}
+function trackColor(t) {
+  return trackFamily(t).color;
 }
 // canal em pé, como numa mesa de som
 function stripHtml(id, name, color, vol, buttons = '', cls = '') {
