@@ -292,7 +292,7 @@ function fitGrid(f, est, fixed) {
 
 /* ---------- partes da música ---------- */
 // envs: [{name, e:Float32Array}] (envelopes a cada AN_HOP), sem a pista de click
-function detectSections(envs, bpm, offset, beats, dur) {
+function detectSections(envs, bpm, offset, beats, dur, forcedCuts) {
   const barLen = (60 / bpm) * beats;
   const nb = Math.floor((dur - offset) / barLen);
   if (nb < 8 || !envs.length) return [];
@@ -344,6 +344,11 @@ function detectSections(envs, bpm, offset, beats, dur) {
     if (cuts.every((x) => Math.abs(x - c.b) >= 4) && c.b >= 2 && nb - c.b >= 2) cuts.push(c.b);
   }
   cuts.sort((a, b) => a - b);
+  // viradas vindas da guia: valem exatamente como a guia avisou
+  if (forcedCuts && forcedCuts.length) {
+    cuts.length = 0;
+    for (const b of [...new Set(forcedCuts)].sort((x, y) => x - y)) if (b > 0 && b < nb) cuts.push(b);
+  }
   const bounds = [0, ...cuts, nb];
   const segs = [];
   for (let i = 0; i < bounds.length - 1; i++) {
@@ -409,12 +414,47 @@ function detectSections(envs, bpm, offset, beats, dur) {
     // PONTE: parte nova que aparece depois do refrão
     label[j] = j > firstChorus ? 'PONTE' : 'VERSO B';
   }
-  // junta partes vizinhas com o mesmo nome
+  // junta partes vizinhas com o mesmo nome (menos quando a guia separou)
   const out = [];
   segs.forEach((s, i) => {
     const prev = out[out.length - 1];
-    if (prev && prev.name === label[i]) return;
+    if (prev && prev.name === label[i] && !(forcedCuts && forcedCuts.length)) return;
     out.push({ name: label[i], t: Math.round((s.a === 0 ? 0 : offset + s.a * barLen) * 100) / 100, auto: true });
   });
   return out;
+}
+
+/* ---------- avisos de voz na pista de guia ---------- */
+// Acha cada aviso falado ("Verse", "Chorus", "Refrão"... + contagem) e devolve o compasso
+// em que a parte começa: o compasso seguinte ao aviso, como as guias funcionam.
+function guideCueBars(e, bpm, offset, beats, dur) {
+  const hop = AN_HOP, barLen = (60 / bpm) * beats;
+  const k = 8, sm = new Float32Array(e.length);
+  let acc = 0, mx = 0;
+  for (let i = 0; i < e.length; i++) { acc += e[i]; if (i >= k) acc -= e[i - k]; sm[i] = acc / Math.min(i + 1, k); if (sm[i] > mx) mx = sm[i]; }
+  if (mx < 0.01) return null;
+  const thr = mx * 0.12;
+  const segs = [];
+  let on = -1, last = -1, voiced = 0;
+  for (let i = 0; i < sm.length; i++) {
+    if (sm[i] > thr) { if (on < 0) on = i; last = i; voiced++; }
+    else if (on >= 0 && (i - last) * hop > 0.25) { segs.push([on * hop, last * hop]); on = -1; }
+  }
+  if (on >= 0) segs.push([on * hop, last * hop]);
+  // guia cantada (voz o tempo todo) não serve para isso
+  if (voiced * hop > dur * 0.35) return null;
+  // aviso + contagem bem juntos = um aviso só
+  const groups = [];
+  for (const sg of segs) {
+    const g = groups[groups.length - 1];
+    if (g && sg[0] - g.end < barLen * 0.9) g.end = sg[1];
+    else groups.push({ start: sg[0], end: sg[1] });
+  }
+  if (groups.length < 3) return null;
+  const bars = [];
+  for (const g of groups) {
+    if (g.start < offset + barLen * 0.5) { bars.push(0); continue; } // aviso da introdução
+    bars.push(Math.floor((g.start + 0.3 * barLen - offset) / barLen) + 1);
+  }
+  return [...new Set(bars)].filter((b) => b >= 0).sort((a, b) => a - b);
 }

@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.9.2';
+const APP_VERSION = '1.9.3';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -561,8 +561,12 @@ async function analyzeSong(tracks, songName, onStep) {
     const clickLead = clickRes ? firstMusic - clickRes.first : 0;
     countIn = firstMusic < barLen * 0.9 && clickLead < barLen * 0.9 ? 1 : 0;
   }
-  const sections = bpm ? detectSections(envs.filter((x) => x.role === 'vs'), bpm, offset, beats, dur) : [];
-  return { bpm, offset, beats, key: key && key.name, countIn, src, sections, hasClickTrack };
+  // se tiver pista de guia, as partes começam exatamente onde a guia avisa
+  let guideCuts = null;
+  const guide = envs.find((x) => /guia|guide|cue/i.test(x.name));
+  if (bpm && guide) guideCuts = guideCueBars(guide.e, bpm, offset, beats, dur);
+  const sections = bpm ? detectSections(envs.filter((x) => x.role === 'vs'), bpm, offset, beats, dur, guideCuts) : [];
+  return { bpm, offset, beats, key: key && key.name, countIn, src, sections, hasClickTrack, fromGuide: !!(guideCuts && guideCuts.length) };
 }
 
 const SRC_LABEL = { nome: 'pelo nome do arquivo', click: 'pela pista de click', musica: 'pela música' };
@@ -603,7 +607,7 @@ async function runAnalysis(manual) {
     if (!manualMk.length || manual) {
       draft.markers = [...manualMk, ...r.sections];
       renderDraftMarkers();
-      msgs.push(`${r.sections.length} partes`);
+      msgs.push(`${r.sections.length} partes${r.fromGuide ? ' (pela guia)' : ''}`);
     }
   }
   toast(msgs.join(' · ') + (r.bpm ? '. Confira!' : ''), 7000);
