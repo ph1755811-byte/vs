@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.7.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -73,7 +73,7 @@ const S = Object.assign({
   activeSetlist: '', endMode: 'stop',
   vsVol: 91, foneVol: 91, clickVol: 75,
   vsOut: '1', foneOut: '2', rehearsal: false,
-  padVol: 60, padBright: 45, padFollow: true, padSet: '',
+  padVol: 60, padBright: 45, padFollow: true, padSet: 'syn:warm',
   clickSound: 'seco', fadeSecs: 4, padXfade: 3, countMode: 'auto', confirmSwitch: true, keepAwake: true, sinkId: '',
 }, JSON.parse(localStorage.getItem('meu-vs.settings') || '{}'));
 const saveS = () => localStorage.setItem('meu-vs.settings', JSON.stringify(S));
@@ -220,15 +220,42 @@ function applyClick() {
   E.send({ type: 'click', ck: { on: !!s.clickGen, bpm: +s.bpm || 0, beats: +s.beats || 4, offset: +s.clickOffset || 0, sound: S.clickSound } });
 }
 
-/* ====================== pad sintetizado ====================== */
+/* ====================== pad sintetizado (5 timbres) ====================== */
 function makeImpulse(ctx, secs) {
   const len = Math.floor(ctx.sampleRate * secs);
   const buf = ctx.createBuffer(2, len, ctx.sampleRate);
   for (let c = 0; c < 2; c++) {
     const d = buf.getChannelData(c);
-    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.6);
   }
   return buf;
+}
+// notas: [semitons acima da tônica, volume, forma de onda, desafinação em cents, brilho que "respira"]
+const PAD_PRESETS = {
+  warm: {
+    name: 'Warm', cut: 950, lfo: 160, lfoRate: 0.05, dry: 0.6, wet: 0.65, mod: 'breath',
+    notes: [[-12, 0.55, 'sine', 0], [0, 1, 'sawtooth', 12], [7, 0.75, 'sawtooth', 10], [12, 0.6, 'sawtooth', 8], [19, 0.16, 'triangle', 0]],
+  },
+  soft: {
+    name: 'Soft', gain: 0.9, cut: 2300, lfo: 120, lfoRate: 0.04, dry: 0.5, wet: 0.9, mod: 'breath',
+    notes: [[-12, 0.4, 'sine', 0], [0, 1, 'triangle', 6], [7, 0.75, 'sine', 4], [12, 0.6, 'triangle', 5], [19, 0.25, 'sine', 0], [24, 0.12, 'sine', 0]],
+  },
+  pulse: {
+    name: 'Pulse', gain: 1.4, cut: 1500, lfo: 90, lfoRate: 0.07, dry: 0.75, wet: 0.45, mod: 'pulse',
+    notes: [[-12, 0.5, 'sine', 0], [0, 1, 'sawtooth', 10], [7, 0.8, 'sawtooth', 8], [12, 0.55, 'square', 6]],
+  },
+  ambience: {
+    name: 'Ambience', cut: 1100, lfo: 320, lfoRate: 0.03, dry: 0.3, wet: 1.35, mod: 'shimmer',
+    notes: [[-12, 0.35, 'sine', 0], [0, 0.8, 'sawtooth', 14], [7, 0.6, 'sawtooth', 12], [12, 0.5, 'triangle', 0], [24, 0.22, 'sine', 0, 1], [31, 0.15, 'sine', 0, 1], [36, 0.1, 'sine', 0, 1]],
+  },
+  reverse: {
+    name: 'Reverse', gain: 1.6, cut: 1300, lfo: 100, lfoRate: 0.05, dry: 0.45, wet: 1.0, mod: 'swell',
+    notes: [[-12, 0.45, 'sine', 0], [0, 1, 'sawtooth', 12], [7, 0.75, 'sawtooth', 10], [12, 0.6, 'triangle', 0], [19, 0.2, 'sine', 0]],
+  },
+};
+function padPresetId() {
+  const id = String(S.padSet || '');
+  return id.startsWith('syn:') && PAD_PRESETS[id.slice(4)] ? id.slice(4) : 'warm';
 }
 const Pad = {
   on: false, key: null, voice: null,
@@ -236,48 +263,82 @@ const Pad = {
     const c = E.ctx;
     this.out = c.createGain();
     this.out.channelCount = 1; this.out.channelCountMode = 'explicit'; this.out.channelInterpretation = 'speakers';
-    this.filter = c.createBiquadFilter(); this.filter.type = 'lowpass'; this.filter.Q.value = 0.4;
+    // limitador: o pad nunca distorce, mesmo com o volume no máximo
+    this.lim = c.createDynamicsCompressor();
+    this.lim.threshold.value = -6; this.lim.knee.value = 3; this.lim.ratio.value = 20; this.lim.attack.value = 0.003; this.lim.release.value = 0.25;
+    this.lim.channelCount = 1; this.lim.channelCountMode = 'explicit';
+    this.post = c.createGain(); this.post.gain.value = 0.5; // compensa o ganho automático do limitador
+    this.post.channelCount = 1; this.post.channelCountMode = 'explicit';
+    this.out.connect(this.lim).connect(this.post);
+    this.filter = c.createBiquadFilter(); this.filter.type = 'lowpass'; this.filter.Q.value = 0.5;
     this.lfo = c.createOscillator(); this.lfo.frequency.value = 0.06;
     this.lfoG = c.createGain(); this.lfoG.gain.value = 180;
     this.lfo.connect(this.lfoG).connect(this.filter.frequency); this.lfo.start();
     this.dry = c.createGain(); this.dry.gain.value = 0.45;
     this.wet = c.createGain(); this.wet.gain.value = 0.9;
-    this.verb = c.createConvolver(); this.verb.buffer = makeImpulse(c, 5);
+    this.verb = c.createConvolver(); this.verb.buffer = makeImpulse(c, 6);
     this.filter.connect(this.dry).connect(this.out);
     // caminho dos pads gravados (Meus pads): só um filtro de brilho, sem o reverb do sintetizado
     this.sampleIn = c.createBiquadFilter(); this.sampleIn.type = 'lowpass'; this.sampleIn.Q.value = 0.3;
     this.sampleIn.connect(this.out);
     this.filter.connect(this.verb).connect(this.wet).connect(this.out);
-    this.setVol(); this.setBright();
+    this.setVol(); this.applyPreset();
   },
   route() {
-    if (!this.out) return;
-    this.out.disconnect();
-    for (const ch of chans(outCode('vs'))) this.out.connect(E.merger, 0, ch);
+    if (!this.post) return;
+    this.post.disconnect();
+    for (const ch of chans(outCode('vs'))) this.post.connect(E.merger, 0, ch);
   },
-  setVol() { if (this.out) this.out.gain.setTargetAtTime(faderGain(S.padVol) * 0.9, E.ctx.currentTime, 0.05); },
+  setVol() { if (this.out) this.out.gain.setTargetAtTime(faderGain(S.padVol) * 8, E.ctx.currentTime, 0.05); },
+  // ajusta filtro, movimento e reverb para o timbre escolhido
+  applyPreset() {
+    if (!this.filter) return;
+    const P = PAD_PRESETS[padPresetId()], t = E.ctx.currentTime;
+    this.lfoG.gain.setTargetAtTime(P.lfo, t, 0.3);
+    this.lfo.frequency.setTargetAtTime(P.lfoRate, t, 0.3);
+    this.dry.gain.setTargetAtTime(P.dry, t, 0.3);
+    this.wet.gain.setTargetAtTime(P.wet, t, 0.3);
+    this.setBright();
+  },
   setBright() {
     if (!this.filter) return;
-    this.filter.frequency.setTargetAtTime(350 + S.padBright * 32, E.ctx.currentTime, 0.1);
+    const P = PAD_PRESETS[padPresetId()];
+    this.filter.frequency.setTargetAtTime(P.cut * Math.pow(2, (S.padBright - 45) / 25), E.ctx.currentTime, 0.1);
     this.sampleIn.frequency.setTargetAtTime(900 * Math.pow(22, S.padBright / 100), E.ctx.currentTime, 0.1);
   },
+  songBpm() { return (E.song && +E.song.bpm ? +E.song.bpm * (E.rate || 1) : 0); },
   makeVoice(k) {
-    const c = E.ctx;
+    const c = E.ctx, P = PAD_PRESETS[padPresetId()];
     const g = c.createGain(); g.gain.value = 0; g.connect(this.filter);
+    const mod = c.createGain(); mod.gain.value = 1; mod.connect(g);
     const oscs = [];
     const root = 48 + k - (k >= 7 ? 12 : 0);
-    const notes = [[root - 12, 0.6, 'sine'], [root, 1, 'saw'], [root + 7, 0.75, 'saw'], [root + 12, 0.55, 'saw'], [root + 19, 0.25, 'triangle']];
-    for (const [n, amp, type] of notes) {
-      const f = 440 * Math.pow(2, (n - 69) / 12);
-      const dets = type === 'saw' ? [-9, 0, 9] : [0];
+    for (const [semi, amp, type, det, shimmer] of P.notes) {
+      const f = 440 * Math.pow(2, (root + semi - 69) / 12);
+      const dets = det ? [-det, 0, det] : [0];
       for (const d of dets) {
         const o = c.createOscillator();
-        o.type = type === 'saw' ? 'sawtooth' : type;
-        o.frequency.value = f; o.detune.value = d;
-        const og = c.createGain(); og.gain.value = (amp * 0.07) / dets.length;
-        o.connect(og).connect(g); o.start(); oscs.push(o);
+        o.type = type; o.frequency.value = f; o.detune.value = d;
+        const og = c.createGain(); og.gain.value = (amp * 0.25 * (P.gain || 1)) / dets.length;
+        o.connect(og).connect(mod); o.start(); oscs.push(o);
+        if (shimmer) { // brilho alto que aparece e some devagar
+          const l = c.createOscillator(); l.frequency.value = 0.04 + Math.random() * 0.1;
+          const lg = c.createGain(); lg.gain.value = og.gain.value * 0.9;
+          l.connect(lg).connect(og.gain); l.start(); oscs.push(l);
+        }
       }
     }
+    const lfoTo = (type, rate, depth, smooth) => {
+      const l = c.createOscillator(); l.type = type; l.frequency.value = rate;
+      const lg = c.createGain(); lg.gain.value = depth;
+      if (smooth) { const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = smooth; l.connect(lp).connect(lg); }
+      else l.connect(lg);
+      lg.connect(mod.gain); mod.gain.value = 1 - depth; l.start(); oscs.push(l);
+    };
+    const bpm = this.songBpm();
+    if (P.mod === 'breath') lfoTo('sine', 0.11, 0.12);
+    if (P.mod === 'pulse') lfoTo('sine', (bpm || 110) / 60 * 2, 0.42);          // pulsa em colcheias, no BPM da música
+    if (P.mod === 'swell') lfoTo('sawtooth', (bpm || 80) / 60 / 4, 0.42, 14);    // cresce durante o compasso e cai: som "invertido"
     return { g, oscs };
   },
   release(v, xf) {
@@ -755,7 +816,10 @@ async function loadSong(song, index) {
     State.cur = song.id; State.curIndex = index;
     if (Pad.on && S.padFollow) {
       const k = parseKey(song.key);
-      if (k !== null) Pad.play(k, S.padXfade + 1);
+      if (k !== null) {
+        if (k === Pad.key && ['pulse', 'reverse'].includes(padPresetId()) && !PadBank.current()) Pad.key = null; // refaz no BPM novo
+        Pad.play(k, S.padXfade + 1);
+      }
     }
   } catch (e) {
     console.error(e); toast('Erro ao carregar: ' + e.message, 5000);

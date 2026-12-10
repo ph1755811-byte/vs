@@ -169,7 +169,7 @@ async function deletePadSet(id) {
   if (!set) return;
   for (const pid of Object.values(set.keys)) await DB.del('pcm', pid).catch(() => {});
   await DB.del('pads', id);
-  if (S.padSet === id) { S.padSet = ''; saveS(); }
+  if (S.padSet === id) { S.padSet = 'syn:warm'; saveS(); }
   await PadBank.load();
   PadBank.cache.clear();
 }
@@ -177,9 +177,10 @@ async function deletePadSet(id) {
 /* ---------- tela ---------- */
 function renderPadSets() {
   const sel = $('#pad-set');
-  sel.innerHTML = '<option value="">Timbre: Sintetizado</option>' +
-    PadBank.sets.map((s) => `<option value="${s.id}" ${s.id === S.padSet ? 'selected' : ''}>Timbre: ${esc(s.name)}</option>`).join('');
-  sel.value = PadBank.current() ? S.padSet : '';
+  sel.innerHTML = '<optgroup label="Timbres do app">' +
+    Object.entries(PAD_PRESETS).map(([id, p]) => `<option value="syn:${id}">Timbre: ${p.name}</option>`).join('') + '</optgroup>' +
+    (PadBank.sets.length ? '<optgroup label="Meus pads">' + PadBank.sets.map((s) => `<option value="${s.id}">Timbre: ${esc(s.name)}</option>`).join('') + '</optgroup>' : '');
+  sel.value = PadBank.current() ? S.padSet : 'syn:' + padPresetId();
   $('#padsets-list').innerHTML = PadBank.sets.length
     ? PadBank.sets.map((s) => {
       const keys = KEYS.map((k, i) => `<span class="pk ${s.keys[i] ? 'has' : ''}">${k}</span>`).join('');
@@ -190,8 +191,9 @@ function renderPadSets() {
     : '<p class="hint">Nenhum set ainda.</p>';
 }
 async function selectPadSet(id) {
-  S.padSet = id; saveS();
+  S.padSet = id || 'syn:warm'; saveS();
   renderPadSets();
+  Pad.applyPreset();
   if (Pad.on) { const k = Pad.key; Pad.key = null; Pad.play(k, Math.min(2, S.padXfade)).then(renderPad); }
 }
 
