@@ -336,3 +336,13 @@ button{touch-action:manipulation;-webkit-user-select:none;user-select:none}
 
 .sheet-wide{width:100%;margin-bottom:8px}
 .sec-grid .mk{-webkit-touch-callout:none}
+
+/* saída de cada canal: PA / FONE / PA+F */
+.vbtns{flex-wrap:wrap}
+.vbtns button.ob{flex-basis:100%;min-height:20px;font-size:9.5px;letter-spacing:.3px;background:#26251f;border:1px solid #111;color:#bbb}
+.vbtns button.ob-pa{color:#9fd0ff}
+.vbtns button.ob-fone{color:#f0a24a}
+.vbtns button.ob-ambos{color:#e8e0c8;background:linear-gradient(90deg,#1f3346,#46301a)}
+.vbtns button.ob.man{border-color:#f08a24;box-shadow:inset 0 0 0 1px #f08a2466}
+.vbtns button.lk{min-width:44px;font-size:9.5px}
+.vbtns button.lk.on{background:#f08a24;border-color:#a35a10;color:#1a1000}

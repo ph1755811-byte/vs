@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.1.2';
+const APP_VERSION = '2.2.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -73,6 +73,7 @@ const S = Object.assign({
   activeSetlist: '', endMode: 'stop',
   vsVol: 91, foneVol: 91, clickVol: 75,
   vsOut: '1', foneOut: '2', rehearsal: false,
+  vsToFone: false, foneToPa: false, clickOut: '', // links manuais (vazio = padrão)
   padVol: 60, padBright: 45, padFollow: true, padSet: 'syn:warm',
   clickSound: 'seco', fadeSecs: 4, padXfade: 3, countMode: '0', confirmSwitch: true, keepAwake: true, sinkId: '',
 }, JSON.parse(localStorage.getItem('meu-vs.settings') || '{}'));
@@ -86,6 +87,23 @@ const songById = (id) => State.songs.find((s) => s.id === id);
 function outCode(kind) {
   if (S.rehearsal) return '12';
   return kind === 'vs' ? S.vsOut : S.foneOut;
+}
+// para onde vai cada fonte: 'pa', 'fone' ou 'ambos'
+const OUT_CYCLE = ['pa', 'fone', 'ambos'];
+const OUT_LABEL = { pa: 'PA', fone: 'FONE', ambos: 'PA+F' };
+function defaultDest(role) { // role: 'vs' (instrumentos) ou 'fone' (click, guia)
+  if (role === 'vs') return S.vsToFone ? 'ambos' : 'pa';
+  return S.foneToPa ? 'ambos' : 'fone';
+}
+const trackDest = (t) => t.out || defaultDest(t.role);
+const clickDest = () => S.clickOut || defaultDest('fone');
+// lista de [canal, ganho do master] para um destino
+function destRoute(dest) {
+  const m = new Map();
+  const add = (kind, g) => { for (const c of chans(outCode(kind))) m.set(c, Math.max(m.get(c) || 0, g)); };
+  if (dest !== 'fone') add('vs', faderGain(S.vsVol));
+  if (dest !== 'pa') add('fone', faderGain(S.foneVol));
+  return [...m];
 }
 function chans(code) {
   const n = E.nOut || 2;
@@ -231,11 +249,12 @@ const E = {
   setLoop(l) { this.loop = l; this.send({ type: 'loop', loop: l }); updateLoopBtn(); },
 };
 
-function applyRouting() {
+function applyRouting(onlyEngine) {
   if (!E.ready) return;
   const r = {};
-  if (E.song) for (const t of E.song.tracks) r[t.id] = chans(outCode(t.role));
-  E.send({ type: 'route', r, clickCh: chans(outCode('fone')) });
+  if (E.song) for (const t of E.song.tracks) r[t.id] = destRoute(trackDest(t));
+  E.send({ type: 'route', r, click: destRoute(clickDest()) });
+  if (onlyEngine) return;
   Pad.route();
   if (typeof Metro !== 'undefined') Metro.route();
 }
@@ -248,11 +267,11 @@ function applyGains() {
     for (const t of song.tracks) {
       let v = t.mute ? 0 : faderGain(t.vol);
       if (t.role === 'vs' && anySolo && !t.solo) v = 0;
-      v *= faderGain(t.role === 'vs' ? S.vsVol : S.foneVol);
-      g[t.id] = v;
+      g[t.id] = v; // o master de cada lado (PA/fone) entra no roteamento
     }
   }
-  E.send({ type: 'gains', g, click: faderGain(S.clickVol) * faderGain(S.foneVol) * 0.8 });
+  E.send({ type: 'gains', g, click: faderGain(S.clickVol) * 0.8 });
+  applyRouting(true);
   if (typeof Metro !== 'undefined') Metro.setVol();
 }
 function applyClick() {
@@ -939,15 +958,23 @@ function stripHtml(id, name, color, vol, buttons = '', cls = '') {
     <div class="vbtns">${buttons}</div>
     <div class="vname" title="${esc(name)}">${esc(name)}</div></div>`;
 }
+function outBtn(dest, manual) {
+  return `<button class="ob ob-${dest} ${manual ? 'man' : ''}" title="Saída: toque para trocar (PA, Fone, os dois)">${OUT_LABEL[dest]}</button>`;
+}
+// troca a saída: PA → FONE → PA+F. Voltar ao padrão apaga o ajuste manual
+function nextDest(cur, role) {
+  const n = OUT_CYCLE[(OUT_CYCLE.indexOf(cur) + 1) % 3];
+  return n === defaultDest(role) ? '' : n;
+}
 function renderMixer() {
   $('#masters').innerHTML =
-    stripHtml('_vs', 'VS (PA)', '#f3eee2', S.vsVol, '<span class="vtag">MASTER</span>', 'master') +
-    stripHtml('_fone', 'Fone', '#f3eee2', S.foneVol, '<span class="vtag">MASTER</span>', 'master') +
-    stripHtml('_click', 'Click gerado', '#f08a24', S.clickVol, '<span class="vtag">FONE</span>', 'master');
+    stripHtml('_vs', 'VS (PA)', '#f3eee2', S.vsVol, `<button class="lk ${S.vsToFone ? 'on' : ''}" data-link="vsToFone" title="Mandar os instrumentos também para o fone">+FONE</button>`, 'master') +
+    stripHtml('_fone', 'Fone', '#f3eee2', S.foneVol, `<button class="lk ${S.foneToPa ? 'on' : ''}" data-link="foneToPa" title="Mandar click e guia também para o PA">+PA</button>`, 'master') +
+    stripHtml('_click', 'Click gerado', '#f08a24', S.clickVol, outBtn(clickDest(), !!S.clickOut), 'master');
   const s = E.song;
   $('#mixer').innerHTML = s && s.tracks.length
     ? s.tracks.map((t, i) => stripHtml(t.id, t.name, trackColor(t, i), t.vol,
-      `<button class="m ${t.mute ? 'on' : ''}">M</button><button class="s ${t.solo ? 'on' : ''}" ${t.role === 'vs' ? '' : 'disabled'}>S</button>`,
+      `<button class="m ${t.mute ? 'on' : ''}">M</button><button class="s ${t.solo ? 'on' : ''}" ${t.role === 'vs' ? '' : 'disabled'}>S</button>${outBtn(trackDest(t), !!t.out)}`,
       t.mute ? 'muted' : '')).join('')
     : '<p class="hint vempty">Carregue uma música para ver as faixas.</p>';
 }
@@ -1177,8 +1204,28 @@ mixerRoot.addEventListener('dblclick', (e) => {
   if (!e.target.classList.contains('fader')) return;
   e.target.value = 91; e.target.dispatchEvent(new Event('input', { bubbles: true }));
 });
+$('#masters').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.link) {
+    S[b.dataset.link] = !S[b.dataset.link]; saveS();
+    toast(b.dataset.link === 'vsToFone'
+      ? (S.vsToFone ? 'Instrumentos também no fone' : 'Instrumentos só no PA')
+      : (S.foneToPa ? 'Click e guia também no PA' : 'Click e guia só no fone'));
+  } else if (b.classList.contains('ob')) {
+    S.clickOut = nextDest(clickDest(), 'fone'); saveS();
+    toast('Click gerado: ' + { pa: 'só no PA', fone: 'só no fone', ambos: 'PA e fone' }[clickDest()]);
+  } else return;
+  renderMixer(); applyRouting();
+});
 $('#mixer').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b || !E.song) return;
+  if (b.classList.contains('ob')) {
+    const t = E.song.tracks.find((x) => x.id === b.closest('.strip').dataset.id); if (!t) return;
+    t.out = nextDest(trackDest(t), t.role) || undefined;
+    saveSongSoon(E.song); renderMixer(); applyRouting();
+    toast(t.name + ': ' + { pa: 'só no PA', fone: 'só no fone', ambos: 'PA e fone' }[trackDest(t)]);
+    return;
+  }
   const strip = b.closest('.strip');
   const t = E.song.tracks.find((x) => x.id === strip.dataset.id); if (!t) return;
   if (b.classList.contains('m')) { t.mute = !t.mute; b.classList.toggle('on', t.mute); strip.classList.toggle('muted', t.mute); }

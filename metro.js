@@ -24,9 +24,9 @@ const Metro = {
   route() {
     if (!this.out || this.ctx !== E.ctx) return;
     this.out.disconnect();
-    for (const ch of chans(outCode('fone'))) this.out.connect(E.merger, 0, ch);
+    for (const [ch] of destRoute(clickDest())) this.out.connect(E.merger, 0, ch);
   },
-  setVol() { if (this.out) this.out.gain.setTargetAtTime(faderGain(S.clickVol) * faderGain(S.foneVol) * 0.8, E.ctx.currentTime, 0.02); },
+  setVol() { if (this.out) this.out.gain.setTargetAtTime(faderGain(S.clickVol) * faderGain(clickDest() === 'pa' ? S.vsVol : S.foneVol) * 0.8, E.ctx.currentTime, 0.02); },
 
   // mesmo som do click das músicas (Preferências → Som do click)
   buffer(kind) {

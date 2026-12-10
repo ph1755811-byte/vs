@@ -31,7 +31,7 @@ class VSProcessor extends AudioWorkletProcessor {
         this.loop = null;
         this.tracks = m.tracks.map((t) => {
           const d = new Int16Array(t.buf);
-          return { id: t.id, d, len: d.length, sr: t.sr, g: 0, target: 0, ch: [0], peak: 0 };
+          return { id: t.id, d, len: d.length, sr: t.sr, g: 0, target: 0, ch: [0], cg: [1], cgc: [1], peak: 0 };
         });
         this.duration = m.duration;
         break;
@@ -40,8 +40,18 @@ class VSProcessor extends AudioWorkletProcessor {
         if (m.click !== undefined) this.ck.gain = m.click;
         break;
       case 'route':
-        for (const t of this.tracks) if (m.r[t.id]) t.ch = m.r[t.id];
-        if (m.clickCh) this.ck.ch = m.clickCh;
+        // cada destino: [canal, ganho do master daquele lado]
+        for (const t of this.tracks) {
+          const r = m.r[t.id]; if (!r) continue;
+          const old = {}; t.ch.forEach((c, k) => { old[c] = t.cgc[k]; });
+          t.ch = r.map((x) => x[0]); t.cg = r.map((x) => x[1]);
+          t.cgc = r.map((x) => (old[x[0]] !== undefined ? old[x[0]] : x[1]));
+        }
+        if (m.click) {
+          const old = {}; (this.ck.ch || []).forEach((c, k) => { old[c] = (this.ck.cgc || [])[k]; });
+          this.ck.ch = m.click.map((x) => x[0]); this.ck.cg = m.click.map((x) => x[1]);
+          this.ck.cgc = m.click.map((x) => (old[x[0]] !== undefined ? old[x[0]] : x[1]));
+        }
         break;
       case 'click':
         Object.assign(this.ck, m.ck);
@@ -125,8 +135,11 @@ class VSProcessor extends AudioWorkletProcessor {
               const s = (a + (t.d[i0 + 1] - a) * (x - i0)) * (t.g / 32768);
               const as = s < 0 ? -s : s;
               if (as > t.peak) t.peak = as;
-              const ch = t.ch;
-              for (let c = 0; c < ch.length; c++) if (ch[c] < nch) out[ch[c]][i] += s;
+              const ch = t.ch, cg = t.cg, cgc = t.cgc;
+              for (let c = 0; c < ch.length; c++) {
+                cgc[c] += (cg[c] - cgc[c]) * 0.003;
+                if (ch[c] < nch) out[ch[c]][i] += s * cgc[c];
+              }
             }
           }
         }
@@ -157,7 +170,12 @@ class VSProcessor extends AudioWorkletProcessor {
             s *= ck.gain * (acc ? 1 : 0.68);
             const as = s < 0 ? -s : s;
             if (as > this.clickPeak) this.clickPeak = as;
-            for (let c = 0; c < ck.ch.length; c++) if (ck.ch[c] < nch) out[ck.ch[c]][i] += s;
+            const cg = ck.cg || [], cgc = ck.cgc || [];
+            for (let c = 0; c < ck.ch.length; c++) {
+              if (cgc[c] === undefined) cgc[c] = cg[c] ?? 1;
+              cgc[c] += ((cg[c] ?? 1) - cgc[c]) * 0.05;
+              if (ck.ch[c] < nch) out[ck.ch[c]][i] += s * cgc[c];
+            }
           }
         }
 
