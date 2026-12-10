@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.9.3';
+const APP_VERSION = '2.0.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -508,7 +508,7 @@ function niceBpm(b) {
 // lê as pistas do aparelho, uma de cada vez, e analisa
 async function analyzeSong(tracks, songName, onStep) {
   let nameBpm = bpmFromName(songName);
-  let clickRes = null, dur = 0;
+  let clickRes = null, dur = 0, guidePcm = null;
   const envs = [];
   const chroma = new Float32Array(12);
   const hasClickTrack = tracks.some((t) => CLICK_RE.test(t.name));
@@ -521,6 +521,7 @@ async function analyzeSong(tracks, songName, onStep) {
     if (!p) continue;
     const pcm = new Int16Array(p.data);
     dur = Math.max(dur, p.len / p.sr);
+    if (/guia|guide|cue/i.test(t.name) && !CLICK_RE.test(t.name)) guidePcm = { pcm, sr: p.sr };
     if (CLICK_RE.test(t.name)) {
       const c = clickTempo(pcm, p.sr);
       if (c) clickRes = c;
@@ -562,11 +563,29 @@ async function analyzeSong(tracks, songName, onStep) {
     countIn = firstMusic < barLen * 0.9 && clickLead < barLen * 0.9 ? 1 : 0;
   }
   // se tiver pista de guia, as partes começam exatamente onde a guia avisa
-  let guideCuts = null;
+  let guideRes = null, voiceNote = '';
   const guide = envs.find((x) => /guia|guide|cue/i.test(x.name));
-  if (bpm && guide) guideCuts = guideCueBars(guide.e, bpm, offset, beats, dur);
+  if (bpm && guide) guideRes = guideCueBars(guide.e, bpm, offset, beats, dur);
+  const guideCuts = guideRes ? guideRes.bars : null;
   const sections = bpm ? detectSections(envs.filter((x) => x.role === 'vs'), bpm, offset, beats, dur, guideCuts) : [];
-  return { bpm, offset, beats, key: key && key.name, countIn, src, sections, hasClickTrack, fromGuide: !!(guideCuts && guideCuts.length) };
+  // nomes exatamente como a guia fala (reconhecedor de voz no aparelho)
+  let named = 0;
+  if (guideRes && guidePcm && sections.length && typeof readGuideCues === 'function') {
+    try {
+      const names = await readGuideCues(guidePcm.pcm, guidePcm.sr, guideRes.groups, onStep);
+      const barLen = (60 / bpm) * beats;
+      for (const sc of sections) {
+        const bar = sc.t === 0 ? 0 : Math.round((sc.t - offset) / barLen);
+        if (names[bar]) { sc.name = names[bar]; sc.fromVoice = true; named++; }
+      }
+      // aviso da introdução falado antes da música também vale para o começo
+      if (names[0] && sections[0] && sections[0].t === 0) sections[0].name = names[0];
+    } catch (e) {
+      console.warn('guia', e);
+      voiceNote = 'não consegui ouvir os nomes na guia (precisa de internet na 1ª vez)';
+    }
+  }
+  return { bpm, offset, beats, key: key && key.name, countIn, src, sections, hasClickTrack, fromGuide: !!(guideCuts && guideCuts.length), named, voiceNote };
 }
 
 const SRC_LABEL = { nome: 'pelo nome do arquivo', click: 'pela pista de click', musica: 'pela música' };
@@ -607,7 +626,8 @@ async function runAnalysis(manual) {
     if (!manualMk.length || manual) {
       draft.markers = [...manualMk, ...r.sections];
       renderDraftMarkers();
-      msgs.push(`${r.sections.length} partes${r.fromGuide ? ' (pela guia)' : ''}`);
+      msgs.push(`${r.sections.length} partes${r.fromGuide ? ' (pela guia' + (r.named ? `, ${r.named} nomes ouvidos` : '') + ')' : ''}`);
+      if (r.voiceNote) msgs.push(r.voiceNote);
     }
   }
   toast(msgs.join(' · ') + (r.bpm ? '. Confira!' : ''), 7000);

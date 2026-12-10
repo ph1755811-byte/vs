@@ -448,13 +448,13 @@ function guideCueBars(e, bpm, offset, beats, dur) {
   for (const sg of segs) {
     const g = groups[groups.length - 1];
     if (g && sg[0] - g.end < barLen * 0.9) g.end = sg[1];
-    else groups.push({ start: sg[0], end: sg[1] });
+    else groups.push({ start: sg[0], end: sg[1], firstEnd: sg[1] }); // firstEnd: fim da palavra do aviso
   }
   if (groups.length < 3) return null;
-  const bars = [];
   for (const g of groups) {
-    if (g.start < offset + barLen * 0.5) { bars.push(0); continue; } // aviso da introdução
-    bars.push(Math.floor((g.start + 0.3 * barLen - offset) / barLen) + 1);
+    g.bar = g.start < offset + barLen * 0.5 ? 0 // aviso da introdução
+      : Math.floor((g.start + 0.3 * barLen - offset) / barLen) + 1;
   }
-  return [...new Set(bars)].filter((b) => b >= 0).sort((a, b) => a - b);
+  const bars = [...new Set(groups.map((g) => g.bar))].filter((b) => b >= 0).sort((a, b) => a - b);
+  return { bars, groups };
 }
