@@ -181,6 +181,33 @@ function padSourceOptions(sel) {
   return `<optgroup label="Timbres do app">${syn}</optgroup>` + (mine ? `<optgroup label="Meus pads">${mine}</optgroup>` : '');
 }
 const VOL_ICON = '<svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+// ícones dos controles de cada canal
+const PI = {
+  cut: '<svg viewBox="0 0 24 24"><path d="M2 8h9c3 0 4 1 5.5 4S19 20 22 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  hp: '<svg viewBox="0 0 24 24"><path d="M2 20c3 0 4-8 5.5-11S10 6 13 6h9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  rev: '<svg viewBox="0 0 24 24"><path d="M4 12h2M8 8v8M12 5v14M16 8v8M20 11v2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  pulse: '<svg viewBox="0 0 24 24"><path d="M2 12h3l2-6 3 12 3-12 3 12 2-6h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  auto: '<svg viewBox="0 0 24 24"><path d="M5 19 10 5h4l5 14M7.5 13h9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+};
+const PARAM = {
+  cut: { label: 'Filtro', def: 50, txt: (v) => (v < 50 ? 'Fechado' : v > 50 ? 'Aberto' : 'Normal') },
+  hp: { label: 'Graves', def: 0, txt: (v) => (v === 0 ? 'Sem corte' : 'Corta ' + Math.round(layerHp(v)) + ' Hz') },
+  rev: { label: 'Reverb', def: 50, txt: (v) => (v === 50 ? 'Normal' : v < 50 ? 'Mais seco' : 'Mais longe') },
+};
+const PULSE_TXT = ['Pulsar', '♩ Pulsar', '♫ Pulsar'];
+const padOpen = {}; // qual controle está aberto em cada canal
+function pchIcons(i) {
+  const cfg = S.padLayers[i], o = padOpen[i];
+  const on = { cut: cfg.cut !== 50, hp: cfg.hp > 0, rev: cfg.rev !== 50 };
+  return ['cut', 'hp', 'rev'].map((k) => `<button class="pi ${on[k] ? 'on' : ''} ${o === k ? 'open' : ''}" data-p="${k}">${PI[k]}<small>${PARAM[k].label}</small></button>`).join('') +
+    `<button class="pi ${cfg.pulse ? 'on' : ''}" data-t="pulse">${PI.pulse}<small>${PULSE_TXT[cfg.pulse]}</small></button>` +
+    `<button class="pi ${cfg.auto ? 'on' : ''}" data-t="auto">${PI.auto}<small>Auto</small></button>`;
+}
+function pchParam(i) {
+  const k = padOpen[i]; if (!k) return '';
+  const v = S.padLayers[i][k];
+  return `<div class="pch-param"><span class="pp-label">${PARAM[k].label}</span><input type="range" class="pch-pv" min="0" max="100" value="${v}"><span class="pp-val">${PARAM[k].txt(v)}</span></div>`;
+}
 function renderPadMix() {
   const box = $('#padmix'); if (!box) return;
   box.innerHTML = PAD_CHANNELS.map((name, i) => {
@@ -190,9 +217,15 @@ function renderPadMix() {
     return `<div class="pch ${cfg.vol > 0 ? '' : 'off'}" data-i="${i}">
       <div class="pch-top"><span class="pch-name">${name}</span><select class="pch-src">${padSourceOptions(cfg.src)}</select><span class="pch-pct">${cfg.vol}%</span></div>
       <div class="pch-row"><span class="pch-ico">${VOL_ICON}</span><input type="range" class="pch-vol" min="0" max="100" value="${cfg.vol}"><div class="pch-meter">${'<i></i>'.repeat(6)}</div></div>
-      <div class="pch-row"><span class="pch-flabel">Filtro</span><input type="range" class="pch-cut" min="0" max="100" value="${cfg.cut}"><span class="pch-cutv">${cfg.cut < 50 ? 'Fechado' : cfg.cut > 50 ? 'Aberto' : 'Normal'}</span></div>
+      <div class="pch-icons">${pchIcons(i)}</div>
+      <div class="pch-pbox">${pchParam(i)}</div>
     </div>`;
   }).join('');
+}
+function refreshPch(i) {
+  const ch = document.querySelector(`#padmix .pch[data-i="${i}"]`); if (!ch) return;
+  ch.querySelector('.pch-icons').innerHTML = pchIcons(i);
+  ch.querySelector('.pch-pbox').innerHTML = pchParam(i);
 }
 function renderPadSets() {
   $('#padsets-list').innerHTML = PadBank.sets.length
@@ -236,12 +269,31 @@ $('#padmix').addEventListener('input', (e) => {
       if (Pad.on && cfg.vol === 0) Pad.stopLayer(i, 0.3);
     }
   }
-  if (e.target.classList.contains('pch-cut')) {
-    cfg.cut = +e.target.value;
-    ch.querySelector('.pch-cutv').textContent = cfg.cut < 50 ? 'Fechado' : cfg.cut > 50 ? 'Aberto' : 'Normal';
+  if (e.target.classList.contains('pch-pv')) { // filtro, graves ou reverb (o que estiver aberto)
+    const k = padOpen[i]; if (!k) return;
+    cfg[k] = +e.target.value;
+    ch.querySelector('.pp-val').textContent = PARAM[k].txt(cfg[k]);
     if (Pad.layers.length) Pad.applyLayer(i);
+    const icon = ch.querySelector(`.pi[data-p="${k}"]`);
+    if (icon) icon.classList.toggle('on', cfg[k] !== PARAM[k].def);
   }
   savePadSoon();
+});
+$('#padmix').addEventListener('click', (e) => {
+  const b = e.target.closest('.pi'); if (!b) return;
+  const i = +b.closest('.pch').dataset.i, cfg = S.padLayers[i];
+  if (b.dataset.p) { padOpen[i] = padOpen[i] === b.dataset.p ? null : b.dataset.p; refreshPch(i); return; }
+  if (b.dataset.t === 'pulse') {
+    cfg.pulse = (cfg.pulse + 1) % 3;
+    if (Pad.layers.length) Pad.syncPulse(i);
+    toast(cfg.pulse ? `${PAD_CHANNELS[i]}: pulsando em ${cfg.pulse === 1 ? 'semínimas' : 'colcheias'} no BPM da música` : `${PAD_CHANNELS[i]}: sem pulsar`);
+  }
+  if (b.dataset.t === 'auto') {
+    cfg.auto = !cfg.auto;
+    if (!cfg.auto && Pad.layers.length) Pad.applyLayer(i); // volta ao filtro manual
+    toast(cfg.auto ? `${PAD_CHANNELS[i]}: filtro automático (fecha no verso, abre no refrão)` : `${PAD_CHANNELS[i]}: filtro manual`);
+  }
+  refreshPch(i); saveS();
 });
 $('#padmix').addEventListener('change', async (e) => {
   if (!e.target.classList.contains('pch-src')) return;
@@ -251,10 +303,11 @@ $('#padmix').addEventListener('change', async (e) => {
   Pad.applyLayer(i);
   if (Pad.on && S.padLayers[i].vol > 0) Pad.startLayer(i, 1.5); // troca o timbre na hora, com transição
 });
-// toque duplo no filtro volta ao normal
+// toque duplo no controle volta ao normal
 $('#padmix').addEventListener('dblclick', (e) => {
-  if (!e.target.classList.contains('pch-cut')) return;
-  e.target.value = 50; e.target.dispatchEvent(new Event('input', { bubbles: true }));
+  if (!e.target.classList.contains('pch-pv')) return;
+  const i = +e.target.closest('.pch').dataset.i, k = padOpen[i];
+  e.target.value = PARAM[k].def; e.target.dispatchEvent(new Event('input', { bubbles: true }));
 });
 $('#pad-manage').addEventListener('click', () => { renderPadSets(); $('#pad-sheet').classList.remove('hidden'); });
 $('#pad-sheet-close').addEventListener('click', () => $('#pad-sheet').classList.add('hidden'));

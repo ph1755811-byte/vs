@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.0.1';
+const APP_VERSION = '2.1.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -218,15 +218,16 @@ const E = {
       from = off - bars * (s.beats || 4) * 60 / s.bpm;
     }
     this.send({ type: 'play', pos: from, countEnd });
+    setTimeout(() => Pad.syncAllPulses(), 80);
     this.playing = true;
     Wake.on();
   },
   pause() { this.send({ type: 'pause' }); },
   stop() { this.send({ type: 'stop' }); this.setLoop(null); this.pos = 0; },
-  seek(t) { this.pos = Math.max(0, Math.min(t, this.duration)); this.send({ type: 'seek', pos: this.pos }); },
+  seek(t) { this.pos = Math.max(0, Math.min(t, this.duration)); this.send({ type: 'seek', pos: this.pos }); if (this.playing) setTimeout(() => Pad.syncAllPulses(), 80); },
   fade(secs) { this.send({ type: 'fade', secs }); },
   panic() { this.send({ type: 'panic' }); Pad.stop(0.15); renderPad(); },
-  setRate(r) { this.rate = r; this.send({ type: 'rate', r }); },
+  setRate(r) { this.rate = r; this.send({ type: 'rate', r }); if (typeof Pad !== 'undefined' && Pad.layers.length) Pad.syncAllPulses(); },
   setLoop(l) { this.loop = l; this.send({ type: 'loop', loop: l }); updateLoopBtn(); },
 };
 
@@ -312,6 +313,11 @@ if (!Array.isArray(S.padLayers) || S.padLayers.length !== 4) {
     { src: 'syn:reverse', vol: 0, cut: 50 },
   ];
 }
+// novos controles de cada canal (graves, reverb, pulsar, automação)
+S.padLayers.forEach((l) => { if (l.hp === undefined) l.hp = 0; if (l.rev === undefined) l.rev = 50; if (l.pulse === undefined) l.pulse = 0; if (l.auto === undefined) l.auto = false; });
+const layerHp = (hp) => 20 * Math.pow(2, (hp / 100) * 5.3); // 0 = sem corte (20 Hz) · 100 = corta até ~800 Hz
+// automação: quanto o filtro abre em cada parte (0 = fechado, 100 = aberto)
+const AUTO_CUT = { 'INTRO': 30, 'VERSO A': 38, 'VERSO B': 46, 'PONTE': 45, 'REFRÃO': 92, 'FINAL': 30 };
 const SAMPLE_TONE = { cut: 9000, lfo: 0, lfoRate: 0.05, dry: 1, wet: 0.25 }; // pads gravados: já vêm com ambiência
 function layerTone(src) {
   if (String(src).startsWith('syn:')) return PAD_PRESETS[src.slice(4)] || PAD_PRESETS.warm;
@@ -345,7 +351,9 @@ const Pad = {
       L.fader = c.createGain(); L.fader.gain.value = 0;
       L.dry = c.createGain(); L.wet = c.createGain();
       L.an = c.createAnalyser(); L.an.fftSize = 512; L.buf = new Float32Array(512);
-      L.filter.connect(L.fader);
+      L.hp = c.createBiquadFilter(); L.hp.type = 'highpass'; L.hp.Q.value = 0.5; L.hp.frequency.value = 20;
+      L.trem = c.createGain(); L.trem.gain.value = 1; L.tremLfo = null;
+      L.filter.connect(L.hp).connect(L.trem).connect(L.fader);
       L.fader.connect(L.dry).connect(this.out);
       L.fader.connect(L.wet).connect(this.verb);
       L.fader.connect(L.an);
@@ -368,9 +376,54 @@ const Pad = {
     L.lfoG.gain.setTargetAtTime(tone.lfo, t, 0.2);
     L.lfo.frequency.setTargetAtTime(tone.lfoRate, t, 0.2);
     L.dry.gain.setTargetAtTime(tone.dry, t, 0.2);
-    L.wet.gain.setTargetAtTime(tone.wet, t, 0.2);
-    L.filter.frequency.setTargetAtTime(layerCut(tone, cfg.cut), t, 0.06);
+    L.wet.gain.setTargetAtTime(tone.wet * (cfg.rev / 50), t, 0.2);
+    if (!(cfg.auto && E.playing)) L.filter.frequency.setTargetAtTime(layerCut(tone, cfg.cut), t, 0.06);
+    L.hp.frequency.setTargetAtTime(layerHp(cfg.hp), t, 0.06);
     L.fader.gain.setTargetAtTime(layerGain(cfg.vol), t, 0.05);
+    this.syncPulse(i);
+  },
+  // pulsar no BPM: o volume do canal pulsa em semínimas (1) ou colcheias (2), alinhado com o tempo da música
+  syncPulse(i) {
+    const L = this.layers[i]; if (!L) return;
+    const cfg = S.padLayers[i], c = E.ctx, now = c.currentTime;
+    if (L.tremLfo) { try { L.tremLfo.stop(); } catch (e) { /* já parado */ } L.tremLfo.disconnect(); L.tremLfo = null; }
+    if (!cfg.pulse) { L.trem.gain.cancelScheduledValues(now); L.trem.gain.setTargetAtTime(1, now, 0.05); return; }
+    const bpm = (E.song && +E.song.bpm) || 120, rate = E.rate || 1;
+    const per = 60 / bpm / cfg.pulse; // duração de cada pulso (segundos da música)
+    let t0 = now + 0.02;
+    if (E.playing && E.song) { // começa exatamente no próximo tempo
+      const off = +E.song.clickOffset || 0, p = E.pos;
+      const k = Math.ceil((p - off) / per + 1e-6);
+      t0 = now + Math.max(0.01, (off + k * per - p) / rate);
+    }
+    const wave = c.createPeriodicWave(new Float32Array([0, 1]), new Float32Array([0, 0])); // cosseno: começa no pico
+    const o = c.createOscillator(); o.setPeriodicWave(wave); o.frequency.value = rate / per;
+    const depth = c.createGain(); depth.gain.value = 0.45;
+    L.trem.gain.cancelScheduledValues(now); L.trem.gain.setValueAtTime(0.55, now);
+    o.connect(depth).connect(L.trem.gain); o.start(t0);
+    L.tremLfo = o;
+  },
+  syncAllPulses() { this.layers.forEach((L, i) => { if (S.padLayers[i].pulse) this.syncPulse(i); }); },
+  // automação: o filtro acompanha a parte da música (fecha no verso, abre no pré-refrão, aberto no refrão)
+  autoTick() {
+    if (!this.layers.length || !E.playing || !E.song) return;
+    const sec = currentSection();
+    if (!sec) return;
+    const now = E.ctx.currentTime;
+    this.layers.forEach((L, i) => {
+      const cfg = S.padLayers[i];
+      if (!cfg.auto) return;
+      const name = String(sec.name || '').toUpperCase();
+      let val = AUTO_CUT[name];
+      if (name.startsWith('PRÉ') || name.startsWith('PRE')) { // vai abrindo ao longo do pré-refrão
+        const prog = sec.b > sec.a ? Math.max(0, Math.min(1, (E.pos - sec.a) / (sec.b - sec.a))) : 0;
+        val = 50 + prog * 38;
+      }
+      if (val === undefined) val = cfg.cut;
+      const tone = layerTone(cfg.src);
+      L.filter.frequency.setTargetAtTime(layerCut(tone, val), now, name.startsWith('PR') ? 0.25 : 0.7);
+      L.autoVal = val;
+    });
   },
   setBright() { this.layers.forEach((_, i) => this.applyLayer(i)); },
   songBpm() { return (E.song && +E.song.bpm ? +E.song.bpm * (E.rate || 1) : 0); },
@@ -1546,6 +1599,9 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'p' || k === 'P') togglePad();
   else if (k === 'r' || k === 'R') toggleLoop();
 });
+
+/* ====================== automação do Pad Mix ====================== */
+setInterval(() => { if (typeof Pad !== 'undefined') Pad.autoTick(); }, 150);
 
 /* ====================== taxa de áudio do aparelho ====================== */
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') E.checkRate(true); });
