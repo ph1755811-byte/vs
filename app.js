@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.1.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -334,9 +334,120 @@ async function importFile(file) {
     pcm[i] = s >= 1 ? 32767 : s <= -1 ? -32768 : Math.round(s * 32767);
   }
   const id = uid();
-  await DB.put('pcm', { id, sr: audio.sampleRate, len, data: pcm.buffer });
   const name = file.name.replace(/\.[^.]+$/, '').replace(/^\d+[\s._-]+/, '');
-  return { id, name, role: FONE_RE.test(name) ? 'fone' : 'vs', vol: 91, mute: false, solo: false, dur: len / audio.sampleRate };
+  const role = FONE_RE.test(name) ? 'fone' : 'vs';
+  const tempo = detectTrackTempo(pcm, audio.sampleRate, name, role);
+  await DB.put('pcm', { id, sr: audio.sampleRate, len, data: pcm.buffer });
+  return { track: { id, name, role, vol: 91, mute: false, solo: false, dur: len / audio.sampleRate }, tempo };
+}
+
+/* ====================== detecção de BPM ====================== */
+const CLICK_RE = /click|clique|metr[oô]/i;
+
+function bpmFromName(s) {
+  const m = String(s || '').match(/(\d{2,3}(?:[.,]\d+)?)\s*-?\s*bpm/i) || String(s || '').match(/bpm\s*-?\s*(\d{2,3}(?:[.,]\d+)?)/i);
+  if (!m) return null;
+  const v = parseFloat(m[1].replace(',', '.'));
+  return v >= 40 && v <= 240 ? v : null;
+}
+function niceBpm(b) {
+  const r = Math.round(b);
+  return Math.abs(b - r) < 0.2 ? r : Math.round(b * 10) / 10;
+}
+// envelope: pico absoluto por janela (hop em segundos)
+function envelope(pcm, sr, hop, maxSecs) {
+  const h = Math.max(1, Math.round(sr * hop));
+  const n = Math.min(Math.floor(pcm.length / h), maxSecs ? Math.floor(maxSecs / hop) : Infinity);
+  const e = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    let m = 0;
+    const o = i * h;
+    for (let j = 0; j < h; j++) { const v = pcm[o + j]; const a = v < 0 ? -v : v; if (a > m) m = a; }
+    e[i] = m / 32768;
+  }
+  return e;
+}
+// Pista de click: mede o intervalo entre as batidas (bem preciso)
+function clickTempo(pcm, sr) {
+  const hop = 0.002;
+  const e = envelope(pcm, sr, hop, 600);
+  let mx = 0;
+  for (let i = 0; i < e.length; i++) if (e[i] > mx) mx = e[i];
+  if (mx < 0.01) return null;
+  const thr = mx * 0.3;
+  const on = [];
+  let last = -1e9;
+  for (let i = 1; i < e.length; i++) {
+    if (e[i] >= thr && e[i - 1] < thr && (i - last) * hop > 0.12) { on.push(i * hop); last = i; }
+  }
+  if (on.length < 8) return null;
+  const iv = [];
+  for (let i = 1; i < on.length; i++) { const d = on[i] - on[i - 1]; if (d > 0.2 && d < 2) iv.push(d); }
+  if (iv.length < 6) return null;
+  const med = [...iv].sort((a, b) => a - b)[iv.length >> 1];
+  const good = iv.filter((d) => Math.abs(d - med) / med < 0.04);
+  if (good.length < iv.length * 0.5) return null;
+  // regressão linear das batidas "boas" para achar o período exato
+  const beatLen = good.reduce((a, b) => a + b, 0) / good.length;
+  const bpm = 60 / beatLen;
+  return { bpm, offset: on[0] % beatLen, conf: good.length / iv.length, src: 'click' };
+}
+// Música (sem click): autocorrelação dos ataques, aproximado
+function musicTempo(pcm, sr) {
+  const hop = 0.005;
+  const e = envelope(pcm, sr, hop, 240);
+  let s = 0;
+  while (s < e.length && e[s] < 0.02) s++;
+  const n = Math.min(e.length - s, Math.round(90 / hop));
+  if (n < Math.round(10 / hop)) return null;
+  const f = new Float32Array(n);
+  let mean = 0;
+  for (let i = 1; i < n; i++) { const d = e[s + i] - e[s + i - 1]; f[i] = d > 0 ? d : 0; mean += f[i]; }
+  mean /= n;
+  for (let i = 0; i < n; i++) f[i] -= mean;
+  const minLag = Math.round(60 / 190 / hop), maxLag = Math.round(60 / 55 / hop);
+  const ac = new Float32Array(maxLag + 2);
+  let best = -Infinity, bestLag = 0, sum = 0, cnt = 0;
+  for (let lag = minLag - 1; lag <= maxLag + 1; lag++) {
+    let a = 0;
+    for (let i = 0; i + lag < n; i++) a += f[i] * f[i + lag];
+    ac[lag] = a;
+    if (lag < minLag || lag > maxLag) continue;
+    sum += Math.abs(a); cnt++;
+    const bpm = 60 / (lag * hop);
+    const w = Math.exp(-0.5 * Math.pow(Math.log2(bpm / 110) / 0.8, 2)); // prefere andamentos comuns
+    if (a * w > best) { best = a * w; bestLag = lag; }
+  }
+  if (!bestLag || ac[bestLag] <= 0) return null;
+  const y0 = ac[bestLag - 1], y1 = ac[bestLag], y2 = ac[bestLag + 1];
+  const den = y0 - 2 * y1 + y2;
+  const lag = bestLag + (den ? 0.5 * (y0 - y2) / den : 0);
+  return { bpm: 60 / (lag * hop), conf: y1 / (sum / cnt || 1), src: 'musica' };
+}
+function detectTrackTempo(pcm, sr, name, role) {
+  try {
+    const nb = bpmFromName(name);
+    if (nb) return { bpm: nb, src: 'nome', conf: 10 };
+    if (CLICK_RE.test(name)) return clickTempo(pcm, sr);
+    if (role === 'vs') return musicTempo(pcm, sr);
+  } catch (e) { console.warn('tempo', e); }
+  return null;
+}
+const SRC_LABEL = { nome: 'pelo nome do arquivo', click: 'pela pista de click', musica: 'pela música (aproximado, confira)' };
+function applyDetectedTempo(cands, manual) {
+  cands = cands.filter(Boolean);
+  const by = (src) => cands.filter((c) => c.src === src).sort((a, b) => b.conf - a.conf)[0];
+  const best = by('nome') || by('click') || by('musica');
+  if (!best) { if (manual) toast('Não consegui detectar o BPM. Digite manualmente.', 4000); return; }
+  const bpm = niceBpm(best.bpm);
+  const cur = +$('#ed-bpm').value;
+  if (cur && !manual && Math.abs(cur - bpm) > 0.5) {
+    toast(`BPM detectado: ${bpm}. Mantive o que você digitou (${cur}).`, 5000);
+    return;
+  }
+  $('#ed-bpm').value = bpm;
+  if (best.src === 'click' && best.offset != null) $('#ed-offset').value = best.offset.toFixed(3);
+  toast(`BPM ${bpm} detectado ${SRC_LABEL[best.src]}`, 5000);
 }
 
 /* ====================== navegação ====================== */
@@ -712,11 +823,13 @@ $('#ed-files').addEventListener('change', async (e) => {
   e.target.value = '';
   if (!files.length) return;
   let ok = 0;
+  const tempos = [];
   for (let i = 0; i < files.length; i++) {
     loading(true, `Importando ${i + 1} de ${files.length}:\n${files[i].name}`);
     try {
-      const t = await importFile(files[i]);
-      draft.tracks.push(t); draftNewPcm.push(t.id); ok++;
+      const { track, tempo } = await importFile(files[i]);
+      draft.tracks.push(track); draftNewPcm.push(track.id); ok++;
+      if (tempo) tempos.push(tempo);
     } catch (err) {
       console.error(err);
       toast('Não consegui abrir ' + files[i].name, 4000);
@@ -724,7 +837,27 @@ $('#ed-files').addEventListener('change', async (e) => {
   }
   loading(false);
   renderDraftTracks();
-  if (ok) toast(ok + (ok > 1 ? ' pistas adicionadas' : ' pista adicionada'));
+  if (ok) {
+    toast(ok + (ok > 1 ? ' pistas adicionadas' : ' pista adicionada'));
+    const nb = bpmFromName($('#ed-name').value);
+    if (nb) tempos.push({ bpm: nb, src: 'nome', conf: 10 });
+    setTimeout(() => applyDetectedTempo(tempos, false), 1200);
+  }
+});
+
+$('#ed-detect').addEventListener('click', async () => {
+  if (!draft || !draft.tracks.length) return toast('Adicione as pistas primeiro');
+  loading(true, 'Detectando o BPM...');
+  const tempos = [];
+  try {
+    const nb = bpmFromName($('#ed-name').value);
+    if (nb) tempos.push({ bpm: nb, src: 'nome', conf: 10 });
+    for (const t of draft.tracks) {
+      const p = await DB.get('pcm', t.id);
+      if (p) tempos.push(detectTrackTempo(new Int16Array(p.data), p.sr, t.name, t.role));
+    }
+  } finally { loading(false); }
+  applyDetectedTempo(tempos, true);
 });
 
 async function closeEditorDiscard() {
@@ -954,6 +1087,20 @@ document.addEventListener('pointerdown', function first() {
   renderPalco();
   requestAnimationFrame(uiLoop);
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js').then((reg) => reg.update()).catch(() => {});
+    // nova versão instalada: recarrega sozinho, mas nunca no meio de uma música ou edição
+    let reloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloading) return;
+      const tryReload = () => {
+        const editing = !$('#song-editor').classList.contains('hidden') || !$('#setlist-editor').classList.contains('hidden');
+        if (E.playing || Pad.on || editing) { setTimeout(tryReload, 3000); return; }
+        reloading = true;
+        toast('Atualizando o app...');
+        setTimeout(() => location.reload(), 800);
+      };
+      tryReload();
+    });
   }
 })();

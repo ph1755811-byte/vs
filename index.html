@@ -113,12 +113,13 @@
         <label>Tom<input id="ed-key" type="text" placeholder="G"></label>
         <label>Tempos/compasso<input id="ed-beats" type="number" inputmode="numeric" min="1" max="12" value="4"></label>
       </div>
+      <button id="ed-detect" class="small">🎯 Detectar BPM pelas pistas</button>
       <div class="grid3">
         <label>Contagem<select id="ed-count"><option value="0">Sem contagem</option><option value="1">1 compasso</option><option value="2">2 compassos</option></select></label>
         <label>1º tempo em (s)<input id="ed-offset" type="number" inputmode="decimal" step="0.01" value="0"></label>
         <label class="chk tall"><input type="checkbox" id="ed-click"> Gerar click</label>
       </div>
-      <p class="hint">"Gerar click" cria um click pelo BPM (vai para o fone). Use se a música não tiver pista de click. "1º tempo em" é o segundo em que cai o primeiro tempo da música.</p>
+      <p class="hint">O BPM é detectado sozinho ao adicionar as pistas (pelo nome do arquivo, pela pista de click ou pela música). "Gerar click" cria um click pelo BPM (vai para o fone). Use se a música não tiver pista de click. "1º tempo em" é o segundo em que cai o primeiro tempo da música.</p>
       <label>Observações<textarea id="ed-notes" rows="2" placeholder="Ex.: entrada só teclado, refrão 2x no final"></textarea></label>
 
       <h3>Pistas</h3>
