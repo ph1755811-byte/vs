@@ -14,7 +14,7 @@ class VSProcessor extends AudioWorkletProcessor {
     this.mTarget = 1;
     this.mStep = 0;
     this.after = null;         // 'pause' | 'stop' | 'fade' quando o fade termina
-    this.ck = { on: false, bpm: 0, beats: 4, offset: 0, gain: 0.5, ch: [1] };
+    this.ck = { on: false, bpm: 0, beats: 4, offset: 0, gain: 0.5, ch: [1], sound: 'seco' };
     this.countEnd = -1e9;
     this.loop = null;          // {a, b}
     this.blocks = 0;
@@ -138,8 +138,23 @@ class VSProcessor extends AudioWorkletProcessor {
           const ph = tt - b * beatLen;
           if (ph < 0.04) {
             const acc = ((b % ck.beats) + ck.beats) % ck.beats === 0;
-            const f = acc ? 1600 : 1050;
-            const s = Math.sin(6.283185307 * f * ph) * Math.exp(-ph * 110) * ck.gain * (acc ? 1 : 0.7);
+            let s;
+            if (ck.sound === 'madeira') {
+              // bloco de madeira: dois parciais e decaimento rápido
+              const f = acc ? 1250 : 950;
+              s = (Math.sin(6.283185307 * f * ph) + 0.5 * Math.sin(6.283185307 * f * 2.7 * ph)) * Math.exp(-ph * 160) * 0.75;
+            } else if (ck.sound === 'beep') {
+              // bip eletrônico mais longo
+              const f = acc ? 1600 : 1050;
+              s = Math.sin(6.283185307 * f * ph) * Math.exp(-ph * 110);
+            } else {
+              // seco (padrão): "tick" curto e agudo, no estilo do metrônomo de DAW
+              const f = acc ? 2100 : 1500;
+              const env = Math.exp(-ph * 320);
+              const tr = ph < 0.0015 ? (Math.random() * 2 - 1) * (1 - ph / 0.0015) * 0.6 : 0; // ataque
+              s = (Math.sin(6.283185307 * f * ph) * env + tr) * 1.1;
+            }
+            s *= ck.gain * (acc ? 1 : 0.68);
             const as = s < 0 ? -s : s;
             if (as > this.clickPeak) this.clickPeak = as;
             for (let c = 0; c < ck.ch.length; c++) if (ck.ch[c] < nch) out[ck.ch[c]][i] += s;

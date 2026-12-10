@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -76,6 +76,7 @@ const S = Object.assign({
   vsVol: 91, foneVol: 91, clickVol: 75,
   vsOut: '1', foneOut: '2', rehearsal: false,
   padVol: 60, padBright: 45, padFollow: true,
+  clickSound: 'seco', fadeSecs: 4, padXfade: 3, countMode: 'auto', confirmSwitch: true, keepAwake: true, sinkId: '',
 }, JSON.parse(localStorage.getItem('meu-vs.settings') || '{}'));
 const saveS = () => localStorage.setItem('meu-vs.settings', JSON.stringify(S));
 
@@ -126,6 +127,7 @@ const E = {
       this.merger.connect(d);
       this.node.port.onmessage = (e) => this.onMsg(e.data);
       Pad.init();
+      if (S.sinkId && typeof this.ctx.setSinkId === 'function') this.ctx.setSinkId(S.sinkId).catch(() => {});
       this.ready = true;
       fixOutSettings();
       applyRouting();
@@ -151,12 +153,10 @@ const E = {
   async load(song) {
     await this.init();
     const tracks = [], transfer = [];
-    this.wave = {};
     let dur = 0;
     for (const t of song.tracks) {
       const p = await DB.get('pcm', t.id);
       if (!p) continue;
-      this.wave[t.id] = wavePeaks(new Int16Array(p.data), 1200);
       tracks.push({ id: t.id, buf: p.data, sr: p.sr });
       transfer.push(p.data);
       dur = Math.max(dur, p.len / p.sr);
@@ -175,10 +175,11 @@ const E = {
     if (!this.song) { toast('Escolha uma música primeiro'); return; }
     const s = this.song;
     let from = this.pos, countEnd = -1e9;
-    if (from <= 0.05 && s.countIn > 0 && s.bpm > 0) {
+    const bars = S.countMode === 'auto' ? (+s.countIn || 0) : +S.countMode;
+    if (from <= 0.05 && bars > 0 && s.bpm > 0) {
       const off = s.clickOffset || 0;
       countEnd = off;
-      from = off - s.countIn * (s.beats || 4) * 60 / s.bpm;
+      from = off - bars * (s.beats || 4) * 60 / s.bpm;
     }
     this.send({ type: 'play', pos: from, countEnd });
     this.playing = true;
@@ -218,7 +219,7 @@ function applyGains() {
 function applyClick() {
   const s = E.song;
   if (!s) return;
-  E.send({ type: 'click', ck: { on: !!s.clickGen, bpm: +s.bpm || 0, beats: +s.beats || 4, offset: +s.clickOffset || 0 } });
+  E.send({ type: 'click', ck: { on: !!s.clickGen, bpm: +s.bpm || 0, beats: +s.beats || 4, offset: +s.clickOffset || 0, sound: S.clickSound } });
 }
 
 /* ====================== pad sintetizado ====================== */
@@ -305,7 +306,7 @@ const Wake = {
   lock: null,
   async on() {
     try {
-      if ('wakeLock' in navigator && !this.lock && document.visibilityState === 'visible') {
+      if (S.keepAwake && 'wakeLock' in navigator && !this.lock && document.visibilityState === 'visible') {
         this.lock = await navigator.wakeLock.request('screen');
         this.lock.addEventListener('release', () => { this.lock = null; });
       }
@@ -404,7 +405,7 @@ async function analyzeSong(tracks, songName, onStep) {
     const clickLead = clickRes ? firstMusic - clickRes.first : 0;
     countIn = firstMusic < barLen * 0.9 && clickLead < barLen * 0.9 ? 1 : 0;
   }
-  const sections = bpm ? detectSections(envs, bpm, offset, beats, dur) : [];
+  const sections = bpm ? detectSections(envs.filter((x) => x.role === 'vs'), bpm, offset, beats, dur) : [];
   return { bpm, offset, beats, key: key && key.name, countIn, src, sections, hasClickTrack };
 }
 
@@ -458,7 +459,7 @@ $('#ed-bpm-double').addEventListener('click', () => { const v = +$('#ed-bpm').va
 
 /* ====================== navegação ====================== */
 function showView(v) {
-  document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
+  document.querySelectorAll('.tab, #btn-settings').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
   document.querySelectorAll('.view').forEach((s) => s.classList.toggle('active', s.id === 'view-' + v));
   if (v === 'palco') { renderPalco(); TV.dirty = true; }
   if (v === 'musicas') renderSongList();
@@ -466,7 +467,7 @@ function showView(v) {
   if (v === 'ajustes') renderAjustes();
   window.scrollTo(0, 0);
 }
-document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => showView(b.dataset.view)));
+document.querySelectorAll('.tab, #btn-settings').forEach((b) => b.addEventListener('click', () => showView(b.dataset.view)));
 
 /* ====================== PALCO ====================== */
 function activeList() {
@@ -505,7 +506,7 @@ function renderMarkers() {
   const mk = s ? [...(s.markers || [])].sort((a, b) => a.t - b.t) : [];
   $('#marker-list').innerHTML = mk.length
     ? mk.map((m) => `<button class="mk" data-t="${m.t}" style="--c:${secColor(m.name)}"><b>${esc(m.name)}</b><small>${fmt(m.t)}</small></button>`).join('')
-    : '<p class="hint">Sem partes marcadas. Elas aparecem sozinhas ao importar, ou use "+ Marcar seção aqui".</p>';
+    : '<p class="hint">Sem partes marcadas. Elas aparecem sozinhas ao importar, ou use "Marcar parte".</p>';
   uiLoop.lastSec = null;
   TV.dirty = true;
 }
@@ -513,11 +514,13 @@ function renderMarkers() {
 /* ====================== tela de faixas (ondas + partes) ====================== */
 function secColor(name) {
   const n = String(name || '').toLowerCase();
-  if (n.startsWith('refr')) return '#d9b56c';
-  if (n.startsWith('intro') || n.startsWith('final') || n.startsWith('fim')) return '#6b6656';
-  if (n.startsWith('ponte')) return '#b07a8c';
-  if (n.startsWith('parte a') || n.startsWith('verso')) return '#8fa040';
-  if (n.startsWith('parte b') || n.startsWith('pré') || n.startsWith('pre')) return '#5f8f78';
+  if (n.startsWith('refr')) return '#e0b44c';
+  if (n.startsWith('pré') || n.startsWith('pre')) return '#d97b3f';
+  if (n.startsWith('intro')) return '#7d7868';
+  if (n.startsWith('final') || n.startsWith('fim')) return '#7d7868';
+  if (n.startsWith('ponte')) return '#b46fa0';
+  if (n.startsWith('verso b') || n.startsWith('parte b')) return '#4fa3b8';
+  if (n.startsWith('verso') || n.startsWith('parte')) return '#8fa040';
   let h = 0; for (const c of n) h = (h * 31 + c.charCodeAt(0)) % 360;
   return `hsl(${h},35%,50%)`;
 }
@@ -525,6 +528,7 @@ const TV = {
   cv: null, st: null, dirty: true, rowH: 30, bandH: 24, rows: [],
   init() {
     this.cv = $('#tracks-canvas');
+    if (!this.cv) return;
     this.cv.addEventListener('pointerdown', (e) => this.tap(e));
     window.addEventListener('resize', () => { this.dirty = true; });
   },
@@ -658,7 +662,8 @@ function currentSection() {
 function updateLoopBtn() {
   const btn = $('#btn-loop');
   btn.classList.toggle('on', !!E.loop);
-  btn.textContent = E.loop ? `🔁 Repetindo (toque p/ sair)` : '🔁 Repetir seção';
+  const sec = E.loop && currentSection();
+  $('#loop-label').textContent = E.loop ? `Repetindo${sec ? ': ' + sec.name : ''}` : 'Repetir parte';
 }
 
 function renderPad() {
@@ -690,14 +695,16 @@ function trackFamily(t) {
 function trackColor(t) {
   return trackFamily(t).color;
 }
-// canal em pé, como numa mesa de som
+// canal em pé, no estilo das mesas de DAW: valor em cima, escala em dB, fader, medidor, M/S e nome colorido embaixo
+const DB_MARKS = [6, 0, -6, -12, -24, -40];
+const dbToPos = (db) => ((db + 60) / 0.66); // 0..100 no fader
 function stripHtml(id, name, color, vol, buttons = '', cls = '') {
+  const scale = DB_MARKS.map((d) => `<i style="bottom:${dbToPos(d)}%"><span>${d > 0 ? '+' + d : d}</span></i>`).join('');
   return `<div class="strip vstrip ${cls}" data-id="${id}" style="--c:${color}">
-    <div class="vcolor"></div>
-    <div class="vname" title="${esc(name)}">${esc(name)}</div>
     <div class="db">${faderDb(vol)}</div>
-    <div class="vbody"><input type="range" class="fader vfader" min="0" max="100" value="${vol}"><div class="vu vvu"><i></i></div></div>
-    <div class="vbtns">${buttons}</div></div>`;
+    <div class="vbody"><div class="vscale">${scale}</div><input type="range" class="fader vfader" min="0" max="100" value="${vol}"><div class="vu vvu"><i></i></div></div>
+    <div class="vbtns">${buttons}</div>
+    <div class="vname" title="${esc(name)}">${esc(name)}</div></div>`;
 }
 function renderMixer() {
   $('#masters').innerHTML =
@@ -737,7 +744,7 @@ async function loadSong(song, index) {
     State.cur = song.id; State.curIndex = index;
     if (Pad.on && S.padFollow) {
       const k = parseKey(song.key);
-      if (k !== null) Pad.play(k, 4);
+      if (k !== null) Pad.play(k, S.padXfade + 1);
     }
   } catch (e) {
     console.error(e); toast('Erro ao carregar: ' + e.message, 5000);
@@ -746,13 +753,22 @@ async function loadSong(song, index) {
   return song;
 }
 
-let confirmSwitchUntil = 0;
+let confirmSwitchUntil = 0, confirmDelta = 0;
+function armButton(btn) {
+  btn.classList.add('armed');
+  setTimeout(() => btn.classList.remove('armed'), 2000);
+}
 function gotoSong(delta, force) {
   const list = activeList();
-  if (!list.length) return null;
+  if (!list.length) { toast('Nenhuma música no setlist'); return null; }
+  const cur = E.song ? list.findIndex((s) => s.id === E.song.id) : -1;
+  const target = cur < 0 ? 0 : cur + delta;
+  if (target < 0 || target >= list.length) { toast(delta > 0 ? 'Fim do setlist' : 'Início do setlist'); return null; }
   if (E.playing && !force) {
-    if (Date.now() > confirmSwitchUntil) {
+    if (S.confirmSwitch && (Date.now() > confirmSwitchUntil || confirmDelta !== delta)) {
       confirmSwitchUntil = Date.now() + 2000;
+      confirmDelta = delta;
+      armButton($(delta > 0 ? '#btn-next' : '#btn-prev'));
       toast(delta > 0 ? 'Tocando. Aperte de novo para ir à próxima' : 'Tocando. Aperte de novo para voltar');
       return null;
     }
@@ -778,7 +794,7 @@ $('#palco-songs').addEventListener('click', (e) => {
   const b = e.target.closest('.chip'); if (!b) return;
   const list = activeList(); const i = +b.dataset.i;
   if (E.playing) {
-    if (Date.now() > confirmSwitchUntil || confirmSwitchUntil === 0 || b.dataset.confirm !== '1') {
+    if (S.confirmSwitch && (Date.now() > confirmSwitchUntil || confirmSwitchUntil === 0 || b.dataset.confirm !== '1')) {
       document.querySelectorAll('.chip').forEach((c) => (c.dataset.confirm = ''));
       b.dataset.confirm = '1';
       confirmSwitchUntil = Date.now() + 2000;
@@ -792,9 +808,13 @@ $('#palco-songs').addEventListener('click', (e) => {
 });
 $('#btn-play').addEventListener('click', () => (E.playing ? E.pause() : E.play()));
 $('#btn-stop').addEventListener('click', () => E.stop());
-$('#btn-prev').addEventListener('click', () => gotoSong(-1));
+$('#btn-prev').addEventListener('click', () => {
+  // no meio da música, "Anterior" volta para o começo dela
+  if (E.song && E.pos > 3 && !E.playing) { E.seek(0); return; }
+  gotoSong(-1);
+});
 $('#btn-next').addEventListener('click', () => gotoSong(+1));
-$('#btn-fade').addEventListener('click', () => { if (E.playing) E.fade(4); });
+$('#btn-fade').addEventListener('click', () => { if (E.playing) { E.fade(S.fadeSecs); toast(`Fade out de ${S.fadeSecs} segundos`); } else toast('Nada tocando'); });
 $('#btn-panic').addEventListener('click', () => E.panic());
 
 let seeking = false;
@@ -807,14 +827,24 @@ $('#marker-list').addEventListener('click', (e) => {
   E.seek(+b.dataset.t);
   if (E.loop) { const sec = currentSection(); if (sec) E.setLoop({ a: sec.a, b: sec.b }); }
 });
+const PART_NAMES = ['INTRO', 'VERSO A', 'VERSO B', 'PRÉ-REFRÃO', 'REFRÃO', 'PONTE', 'FINAL'];
+let sheetTime = 0;
+$('#sheet-grid').innerHTML = PART_NAMES.map((n) => `<button data-part="${n}" style="--c:${secColor(n)}">${n}</button>`).join('');
 $('#btn-mark').addEventListener('click', () => {
   if (!E.song) return toast('Carregue uma música');
-  const t = Math.max(0, E.pos);
-  const name = prompt('Nome da seção em ' + fmt(t) + ':', 'Seção');
-  if (!name) return;
-  E.song.markers = E.song.markers || [];
-  E.song.markers.push({ name, t: Math.round(t * 100) / 100 });
+  sheetTime = Math.round(Math.max(0, E.pos) * 100) / 100;
+  $('#sheet-time').textContent = fmt(sheetTime);
+  $('#sheet').classList.remove('hidden');
+});
+$('#sheet-cancel').addEventListener('click', () => $('#sheet').classList.add('hidden'));
+$('#sheet').addEventListener('click', (e) => {
+  if (e.target.id === 'sheet') { $('#sheet').classList.add('hidden'); return; }
+  const b = e.target.closest('[data-part]'); if (!b || !E.song) return;
+  E.song.markers = (E.song.markers || []).filter((m) => Math.abs(m.t - sheetTime) > 0.5);
+  E.song.markers.push({ name: b.dataset.part, t: sheetTime });
   saveSongSoon(E.song); renderMarkers();
+  $('#sheet').classList.add('hidden');
+  toast(`${b.dataset.part} marcado em ${fmt(sheetTime)}`);
 });
 function toggleLoop() {
   if (!E.song) return;
@@ -837,14 +867,14 @@ $('#speed-reset').addEventListener('click', () => {
 });
 
 function togglePad() {
-  if (Pad.on) { Pad.stop(3); renderPad(); return; }
+  if (Pad.on) { Pad.stop(S.padXfade); renderPad(); return; }
   const k = E.song ? parseKey(E.song.key) : null;
-  Pad.play(k ?? Pad.key ?? 0, 3).then(renderPad);
+  Pad.play(k ?? Pad.key ?? 0, S.padXfade).then(renderPad);
 }
 $('#pad-toggle').addEventListener('click', togglePad);
 $('#pad-keys').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
-  Pad.play(+b.dataset.k, 3).then(renderPad);
+  Pad.play(+b.dataset.k, S.padXfade).then(renderPad);
 });
 $('#pad-follow').addEventListener('change', (e) => { S.padFollow = e.target.checked; saveS(); });
 $('#pad-vol').addEventListener('input', (e) => { S.padVol = +e.target.value; saveS(); Pad.setVol(); });
@@ -882,8 +912,10 @@ function uiLoop() {
     seekEl.value = E.duration ? Math.max(0, E.pos) / E.duration * 1000 : 0;
   }
   const pb = $('#btn-play');
-  pb.textContent = E.playing ? '⏸' : '▶';
-  pb.classList.toggle('playing', E.playing);
+  if (pb.classList.contains('playing') !== E.playing) {
+    pb.classList.toggle('playing', E.playing);
+    $('#play-label').textContent = E.playing ? 'Pausar' : 'Tocar';
+  }
   const sec = currentSection();
   if (sec && sec.a !== uiLoop.lastSec) {
     uiLoop.lastSec = sec.a;
@@ -1182,6 +1214,9 @@ async function renderAjustes() {
   $('#out-vs').innerHTML = vsOpts.map((o) => `<option value="${o}" ${o === S.vsOut ? 'selected' : ''}>${outLabel(o)}</option>`).join('');
   $('#out-fone').innerHTML = foneOpts.map((o) => `<option value="${o}" ${o === S.foneOut ? 'selected' : ''}>${outLabel(o)}</option>`).join('');
   $('#rehearsal').checked = S.rehearsal;
+  $('#rehearsal-top').checked = S.rehearsal;
+  renderSinks();
+  renderPrefs();
   $('#out-tests').innerHTML = Array.from({ length: E.ready ? E.nOut : 2 }, (_, i) => `<button class="small" data-beep="${i}">Bip Out ${i + 1}</button>`).join('');
 
   const ss = $('#storage-status');
@@ -1197,7 +1232,60 @@ async function renderAjustes() {
 $('#btn-audio-on').addEventListener('click', async () => { await E.init(); await E.ctx.resume(); renderAjustes(); });
 $('#out-vs').addEventListener('change', (e) => { S.vsOut = e.target.value; saveS(); applyRouting(); });
 $('#out-fone').addEventListener('change', (e) => { S.foneOut = e.target.value; saveS(); applyRouting(); });
-$('#rehearsal').addEventListener('change', (e) => { S.rehearsal = e.target.checked; saveS(); applyRouting(); });
+function renderPrefs() {
+  $('#pref-click-sound').value = S.clickSound;
+  $('#pref-click-vol').value = S.clickVol;
+  $('#pref-fade').value = String(S.fadeSecs);
+  $('#pref-pad-xfade').value = String(S.padXfade);
+  $('#pref-count').value = S.countMode;
+  $('#pref-confirm').checked = S.confirmSwitch;
+  $('#pref-awake').checked = S.keepAwake;
+}
+$('#pref-click-sound').addEventListener('change', (e) => { S.clickSound = e.target.value; saveS(); applyClick(); });
+$('#pref-click-vol').addEventListener('input', (e) => { S.clickVol = +e.target.value; saveS(); applyGains(); renderMixer(); });
+$('#pref-fade').addEventListener('change', (e) => { S.fadeSecs = +e.target.value; saveS(); });
+$('#pref-pad-xfade').addEventListener('change', (e) => { S.padXfade = +e.target.value; saveS(); });
+$('#pref-count').addEventListener('change', (e) => { S.countMode = e.target.value; saveS(); });
+$('#pref-confirm').addEventListener('change', (e) => { S.confirmSwitch = e.target.checked; saveS(); });
+$('#pref-awake').addEventListener('change', (e) => {
+  S.keepAwake = e.target.checked; saveS();
+  if (S.keepAwake) Wake.on(); else if (Wake.lock) { Wake.lock.release(); Wake.lock = null; }
+});
+$('#pref-click-test').addEventListener('click', async () => {
+  await E.init(); await E.ctx.resume();
+  if (E.playing) return toast('Pare a música para testar o click');
+  // toca 1 compasso de click a 100 BPM só para ouvir
+  const keep = E.song;
+  E.send({ type: 'click', ck: { on: true, bpm: 100, beats: 4, offset: 0, sound: S.clickSound } });
+  E.send({ type: 'play', pos: -2.4, countEnd: 0 });
+  setTimeout(() => { E.send({ type: 'stop' }); if (keep) applyClick(); else E.send({ type: 'click', ck: { on: false } }); }, 2300);
+});
+function setRehearsal(on) {
+  S.rehearsal = on; saveS(); applyRouting();
+  $('#rehearsal').checked = on; $('#rehearsal-top').checked = on;
+}
+$('#rehearsal').addEventListener('change', (e) => setRehearsal(e.target.checked));
+$('#rehearsal-top').addEventListener('change', (e) => setRehearsal(e.target.checked));
+// escolher a saída de áudio (só onde o navegador permite; no iPhone é o próprio iPhone que escolhe)
+async function renderSinks() {
+  const can = E.ctx && typeof E.ctx.setSinkId === 'function' && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices;
+  $('#sink-box').classList.toggle('hidden', !can);
+  $('#sink-ios').classList.toggle('hidden', !!can);
+  if (!can) return;
+  try {
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput');
+    const cur = S.sinkId || '';
+    $('#sink-select').innerHTML = '<option value="">Padrão do aparelho</option>' +
+      devs.filter((d) => d.deviceId && d.deviceId !== 'default').map((d, i) => `<option value="${esc(d.deviceId)}" ${d.deviceId === cur ? 'selected' : ''}>${esc(d.label || 'Saída ' + (i + 1))}</option>`).join('');
+  } catch (e) { /* sem permissão */ }
+}
+$('#sink-select').addEventListener('change', async (e) => {
+  try {
+    await E.ctx.setSinkId(e.target.value);
+    S.sinkId = e.target.value; saveS();
+    toast('Saída de áudio trocada');
+  } catch (err) { toast('Não consegui usar essa saída: ' + err.message, 5000); }
+});
 $('#out-tests').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-beep]'); if (!b) return;
   await E.init(); await E.ctx.resume();
@@ -1238,10 +1326,19 @@ document.addEventListener('keydown', (e) => {
   if (k === ' ' || k === 'Enter') { e.preventDefault(); E.playing ? E.pause() : E.play(); }
   else if (k === 'ArrowRight' || k === 'ArrowDown' || k === 'PageDown') { e.preventDefault(); gotoSong(+1); }
   else if (k === 'ArrowLeft' || k === 'ArrowUp' || k === 'PageUp') { e.preventDefault(); gotoSong(-1); }
-  else if (k === 'f' || k === 'F') { if (E.playing) E.fade(4); }
+  else if (k === 'f' || k === 'F') { if (E.playing) E.fade(S.fadeSecs); }
   else if (k === 'p' || k === 'P') togglePad();
   else if (k === 'r' || k === 'R') toggleLoop();
 });
+
+/* ====================== toque no iPhone ====================== */
+document.addEventListener('touchstart', () => {}, { passive: true }); // ativa o efeito de toque nos botões
+let lastTouchEnd = 0;
+document.addEventListener('touchend', (e) => {
+  const now = Date.now();
+  if (now - lastTouchEnd < 350 && e.target.closest('button, .mk, .chip')) e.preventDefault(); // sem zoom no toque duplo
+  lastTouchEnd = now;
+}, { passive: false });
 
 /* ====================== início ====================== */
 // ativa o áudio no primeiro toque (o iPhone exige um toque do usuário)
@@ -1263,7 +1360,7 @@ document.addEventListener('pointerdown', function first() {
   TV.init();
   renderPalco();
   requestAnimationFrame(uiLoop);
-  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
     const hadController = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.register('sw.js').then((reg) => reg.update()).catch(() => {});
     // nova versão instalada: recarrega sozinho, mas nunca no meio de uma música ou edição

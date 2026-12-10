@@ -321,9 +321,13 @@ function detectSections(envs, bpm, offset, beats, dur) {
   const energy = (v) => { let s = 0; for (let t = 0; t < T; t++) s += v[t]; return s / T; };
 
   // novidade: compara os 4 compassos antes e depois de cada ponto
-  const W = 4;
+  // (janelas de 4 e de 2 compassos, para pegar também partes curtas como o pré-refrão)
   const nov = new Float32Array(nb);
-  for (let b = W; b <= nb - W; b++) nov[b] = dist(meanVec(b - W, b), meanVec(b, b + W));
+  for (let b = 2; b <= nb - 2; b++) {
+    const n2 = dist(meanVec(b - 2, b), meanVec(b, b + 2));
+    const n4 = b >= 4 && b <= nb - 4 ? dist(meanVec(b - 4, b), meanVec(b, b + 4)) : n2;
+    nov[b] = (n2 + n4) / 2;
+  }
   const cands = [];
   // só corta em mudanças claras, de preferência a cada 4 compassos
   for (let b = 2; b < nb - 1; b++) {
@@ -349,42 +353,68 @@ function detectSections(envs, bpm, offset, beats, dur) {
   // agrupa partes parecidas (mesma letra)
   const clusters = [];
   for (const s of segs) {
-    let bestC = -1, bestD = 0.1;
+    let bestC = -1, bestD = 0.08;
     clusters.forEach((c, i) => { const d = dist(s.v, c.v); if (d < bestD) { bestD = d; bestC = i; } });
     if (bestC < 0) { clusters.push({ v: s.v, n: 1, en: s.en, first: segs.indexOf(s) }); s.cl = clusters.length - 1; }
     else { const c = clusters[bestC]; c.n++; c.en = Math.max(c.en, s.en); s.cl = bestC; }
   }
   const ens = segs.map((s) => s.en).sort((a, b) => a - b);
   const medEn = ens[ens.length >> 1];
-  // refrão: grupo que se repete com mais energia
+  const L = segs.length;
+  const label = new Array(L).fill(null);
+  // INTRO e FINAL: começo e fim mais vazios que o resto
+  if (L > 2 && segs[0].en < medEn * 0.85) label[0] = 'INTRO';
+  if (L > 2 && segs[L - 1].en < medEn * 0.85) label[L - 1] = 'FINAL';
+  const body = segs.map((s, i) => i).filter((i) => !label[i]);
+  // REFRÃO: o grupo que se repete com mais energia (se nada repete, a parte mais forte)
   let chorus = -1, chorusEn = -1;
-  clusters.forEach((c, i) => { if (c.n >= 2 && c.en > chorusEn) { chorusEn = c.en; chorus = i; } });
-  const names = {};
-  if (chorus >= 0) names[chorus] = 'Refrão';
-  const firstChorusSeg = segs.findIndex((s) => s.cl === chorus);
-  let letter = 0, ponteUsed = false;
-  const labels = segs.map((s, i) => {
-    // começo e fim mais vazios que o resto da música
-    if (i === 0 && s.cl !== chorus && s.en < medEn * 0.85) return 'Intro';
-    if (i === segs.length - 1 && segs.length > 2 && s.cl !== chorus && s.en < medEn * 0.85) return 'Final';
-    if (names[s.cl]) return names[s.cl];
-    if (!ponteUsed && clusters[s.cl].n === 1 && firstChorusSeg >= 0 && i > firstChorusSeg && i < segs.length - 1) {
-      ponteUsed = true; names[s.cl] = 'Ponte'; return 'Ponte';
-    }
-    names[s.cl] = 'Parte ' + String.fromCharCode(65 + letter++);
-    return names[s.cl];
+  clusters.forEach((c, i) => {
+    const n = body.filter((j) => segs[j].cl === i).length;
+    if (n >= 2 && c.en > chorusEn) { chorusEn = c.en; chorus = i; }
   });
+  if (chorus < 0 && body.length) chorus = segs[body.reduce((m, j) => (segs[j].en > segs[m].en ? j : m), body[0])].cl;
+  for (const j of body) if (segs[j].cl === chorus) label[j] = 'REFRÃO';
+  const chorusIdx = body.filter((j) => label[j] === 'REFRÃO');
+  const firstChorus = chorusIdx.length ? chorusIdx[0] : L;
+  // PRÉ-REFRÃO: grupo curto que aparece logo antes do refrão (2+ vezes, ou 1 vez com até 4 compassos)
+  const before = {};
+  for (const j of chorusIdx) {
+    const k = j - 1;
+    if (k >= 0 && !label[k] && segs[k].cl !== chorus) (before[segs[k].cl] = before[segs[k].cl] || []).push(k);
+  }
+  const firstVerseCl = (() => { const j = body.find((x) => !label[x]); return j === undefined ? -1 : segs[j].cl; })();
+  let pre = -1;
+  for (const [cl, idx] of Object.entries(before)) {
+    const len = idx.reduce((a, k) => a + (segs[k].b - segs[k].a), 0) / idx.length;
+    const ok = (idx.length >= 2 || len <= 4) && len <= 8 && (+cl !== firstVerseCl || idx.length >= 2 && clusters[cl].n === idx.length);
+    if (ok && (pre < 0 || idx.length > before[pre].length)) pre = +cl;
+  }
+  if (pre >= 0) for (const j of body) if (!label[j] && segs[j].cl === pre) label[j] = 'PRÉ-REFRÃO';
+  // refrão com algum instrumento a mais (ou a menos) continua sendo refrão
+  if (chorus >= 0) {
+    const cv = clusters[chorus].v, cen = clusters[chorus].en;
+    for (const j of body) if (!label[j] && dist(segs[j].v, cv) < 0.16 && segs[j].en >= cen * 0.93) label[j] = 'REFRÃO';
+  }
+  // VERSO A: o primeiro grupo depois da intro; VERSO B: outro grupo que aparece antes do refrão
+  let verseA = -1, verseB = -1;
+  for (const j of body) {
+    if (label[j]) continue;
+    const cl = segs[j].cl;
+    if (verseA < 0) verseA = cl;
+    if (cl === verseA) { label[j] = 'VERSO A'; continue; }
+    if (j < firstChorus || (verseB >= 0 && cl === verseB) || clusters[cl].n >= 2) {
+      if (verseB < 0) verseB = cl;
+      if (cl === verseB) { label[j] = 'VERSO B'; continue; }
+    }
+    // PONTE: parte nova que aparece depois do refrão
+    label[j] = j > firstChorus ? 'PONTE' : 'VERSO B';
+  }
   // junta partes vizinhas com o mesmo nome
   const out = [];
   segs.forEach((s, i) => {
     const prev = out[out.length - 1];
-    if (prev && prev.label === labels[i]) return;
-    out.push({ label: labels[i], t: s.a === 0 ? 0 : offset + s.a * barLen });
+    if (prev && prev.name === label[i]) return;
+    out.push({ name: label[i], t: Math.round((s.a === 0 ? 0 : offset + s.a * barLen) * 100) / 100, auto: true });
   });
-  // numera repetições: Refrão, Refrão 2...
-  const count = {};
-  return out.map((o) => {
-    count[o.label] = (count[o.label] || 0) + 1;
-    return { name: count[o.label] > 1 ? `${o.label} ${count[o.label]}` : o.label, t: Math.round(o.t * 100) / 100, auto: true };
-  });
+  return out;
 }
