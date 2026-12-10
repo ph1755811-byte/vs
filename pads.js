@@ -9,7 +9,7 @@ const PadBank = {
   sets: [],
   cache: new Map(), // "set:tom" -> AudioBuffer
   async load() { this.sets = await DB.all('pads'); },
-  current() { return this.sets.find((s) => s.id === S.padSet) || null; },
+  get(id) { return this.sets.find((s) => s.id === id) || null; },
   // tom disponível mais perto (para transpor os que faltam)
   nearest(set, k) {
     for (let d = 0; d <= 6; d++) {
@@ -33,8 +33,8 @@ const PadBank = {
     while (this.cache.size > 4) this.cache.delete(this.cache.keys().next().value); // guarda só os últimos
     return buf;
   },
-  async makeVoice(k) {
-    const set = this.current();
+  async makeVoice(k, setId, dest) {
+    const set = this.get(setId);
     if (!set) return null;
     const n = this.nearest(set, k);
     if (!n) return null;
@@ -45,7 +45,7 @@ const PadBank = {
     src.buffer = buf; src.loop = true;
     src.playbackRate.value = Math.pow(2, n.shift / 12);
     const g = c.createGain(); g.gain.value = 0;
-    src.connect(g).connect(Pad.sampleIn);
+    src.connect(g).connect(dest);
     src.start(c.currentTime, Math.random() * buf.duration * 0.5); // começa num ponto qualquer: soa mais natural
     return { g, oscs: [src] };
   },
@@ -169,18 +169,32 @@ async function deletePadSet(id) {
   if (!set) return;
   for (const pid of Object.values(set.keys)) await DB.del('pcm', pid).catch(() => {});
   await DB.del('pads', id);
-  if (S.padSet === id) { S.padSet = 'syn:warm'; saveS(); }
+  S.padLayers.forEach((l) => { if (l.src === id) l.src = 'syn:warm'; }); saveS();
   await PadBank.load();
   PadBank.cache.clear();
 }
 
-/* ---------- tela ---------- */
+/* ---------- tela: Pad Mix ---------- */
+function padSourceOptions(sel) {
+  const syn = Object.entries(PAD_PRESETS).map(([id, p]) => `<option value="syn:${id}" ${sel === 'syn:' + id ? 'selected' : ''}>${p.name}</option>`).join('');
+  const mine = PadBank.sets.map((s) => `<option value="${s.id}" ${sel === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
+  return `<optgroup label="Timbres do app">${syn}</optgroup>` + (mine ? `<optgroup label="Meus pads">${mine}</optgroup>` : '');
+}
+const VOL_ICON = '<svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+function renderPadMix() {
+  const box = $('#padmix'); if (!box) return;
+  box.innerHTML = PAD_CHANNELS.map((name, i) => {
+    const cfg = S.padLayers[i];
+    // se um set de "Meus pads" foi apagado, volta para um timbre do app
+    if (!String(cfg.src).startsWith('syn:') && !PadBank.get(cfg.src)) cfg.src = 'syn:warm';
+    return `<div class="pch ${cfg.vol > 0 ? '' : 'off'}" data-i="${i}">
+      <div class="pch-top"><span class="pch-name">${name}</span><select class="pch-src">${padSourceOptions(cfg.src)}</select><span class="pch-pct">${cfg.vol}%</span></div>
+      <div class="pch-row"><span class="pch-ico">${VOL_ICON}</span><input type="range" class="pch-vol" min="0" max="100" value="${cfg.vol}"><div class="pch-meter">${'<i></i>'.repeat(6)}</div></div>
+      <div class="pch-row"><span class="pch-flabel">Filtro</span><input type="range" class="pch-cut" min="0" max="100" value="${cfg.cut}"><span class="pch-cutv">${cfg.cut < 50 ? 'Fechado' : cfg.cut > 50 ? 'Aberto' : 'Normal'}</span></div>
+    </div>`;
+  }).join('');
+}
 function renderPadSets() {
-  const sel = $('#pad-set');
-  sel.innerHTML = '<optgroup label="Timbres do app">' +
-    Object.entries(PAD_PRESETS).map(([id, p]) => `<option value="syn:${id}">Timbre: ${p.name}</option>`).join('') + '</optgroup>' +
-    (PadBank.sets.length ? '<optgroup label="Meus pads">' + PadBank.sets.map((s) => `<option value="${s.id}">Timbre: ${esc(s.name)}</option>`).join('') + '</optgroup>' : '');
-  sel.value = PadBank.current() ? S.padSet : 'syn:' + padPresetId();
   $('#padsets-list').innerHTML = PadBank.sets.length
     ? PadBank.sets.map((s) => {
       const keys = KEYS.map((k, i) => `<span class="pk ${s.keys[i] ? 'has' : ''}">${k}</span>`).join('');
@@ -189,22 +203,66 @@ function renderPadSets() {
         <button class="danger" data-del-pad="${s.id}">Excluir</button></div>`;
     }).join('')
     : '<p class="hint">Nenhum set ainda.</p>';
+  renderPadMix();
 }
-async function selectPadSet(id) {
-  S.padSet = id || 'syn:warm'; saveS();
-  renderPadSets();
-  Pad.applyPreset();
-  if (Pad.on) { const k = Pad.key; Pad.key = null; Pad.play(k, Math.min(2, S.padXfade)).then(renderPad); }
+// medidores dos canais (chamado pela tela, ~30x por segundo)
+function padMeters() {
+  if (!Pad.layers.length) return;
+  document.querySelectorAll('#padmix .pch').forEach((el) => {
+    const L = Pad.layers[+el.dataset.i]; if (!L) return;
+    let lit = 0;
+    if (L.voice) {
+      L.an.getFloatTimeDomainData(L.buf);
+      let pk = 0; for (let j = 0; j < L.buf.length; j += 2) { const v = Math.abs(L.buf[j]); if (v > pk) pk = v; }
+      lit = Math.max(0, Math.min(6, Math.round((20 * Math.log10(pk + 1e-6) + 48) / 7)));
+    }
+    if (el._lit !== lit) { el._lit = lit; el.querySelectorAll('.pch-meter i').forEach((m, j) => m.classList.toggle('on', j < lit)); }
+  });
 }
+let padSaveTimer;
+const savePadSoon = () => { clearTimeout(padSaveTimer); padSaveTimer = setTimeout(saveS, 400); };
 
-$('#pad-set').addEventListener('change', (e) => selectPadSet(e.target.value));
+$('#padmix').addEventListener('input', (e) => {
+  const ch = e.target.closest('.pch'); if (!ch) return;
+  const i = +ch.dataset.i, cfg = S.padLayers[i];
+  if (e.target.classList.contains('pch-vol')) {
+    const was = cfg.vol;
+    cfg.vol = +e.target.value;
+    ch.querySelector('.pch-pct').textContent = cfg.vol + '%';
+    ch.classList.toggle('off', cfg.vol === 0);
+    if (Pad.layers.length) {
+      Pad.applyLayer(i);
+      if (Pad.on && was === 0 && cfg.vol > 0) Pad.startLayer(i, 1.5);   // canal ligado com o pad tocando
+      if (Pad.on && cfg.vol === 0) Pad.stopLayer(i, 0.3);
+    }
+  }
+  if (e.target.classList.contains('pch-cut')) {
+    cfg.cut = +e.target.value;
+    ch.querySelector('.pch-cutv').textContent = cfg.cut < 50 ? 'Fechado' : cfg.cut > 50 ? 'Aberto' : 'Normal';
+    if (Pad.layers.length) Pad.applyLayer(i);
+  }
+  savePadSoon();
+});
+$('#padmix').addEventListener('change', async (e) => {
+  if (!e.target.classList.contains('pch-src')) return;
+  const i = +e.target.closest('.pch').dataset.i;
+  S.padLayers[i].src = e.target.value; saveS();
+  if (!Pad.layers.length) return;
+  Pad.applyLayer(i);
+  if (Pad.on && S.padLayers[i].vol > 0) Pad.startLayer(i, 1.5); // troca o timbre na hora, com transição
+});
+// toque duplo no filtro volta ao normal
+$('#padmix').addEventListener('dblclick', (e) => {
+  if (!e.target.classList.contains('pch-cut')) return;
+  e.target.value = 50; e.target.dispatchEvent(new Event('input', { bubbles: true }));
+});
 $('#pad-manage').addEventListener('click', () => { renderPadSets(); $('#pad-sheet').classList.remove('hidden'); });
 $('#pad-sheet-close').addEventListener('click', () => $('#pad-sheet').classList.add('hidden'));
 $('#pad-sheet').addEventListener('click', async (e) => {
   if (e.target.id === 'pad-sheet') { $('#pad-sheet').classList.add('hidden'); return; }
   const b = e.target.closest('[data-del-pad]');
   if (!b) return;
-  const set = PadBank.sets.find((s) => s.id === b.dataset.delPad);
+  const set = PadBank.get(b.dataset.delPad);
   if (!set || !confirm(`Excluir o set de pads "${set.name}" deste aparelho?`)) return;
   await deletePadSet(set.id); renderPadSets(); toast('Set excluído');
 });
@@ -218,6 +276,11 @@ $('#padset-files').addEventListener('change', async (e) => {
   try { r = await importPadSet(name, files, (m) => loading(true, m)); }
   finally { loading(false); }
   $('#padset-report').innerHTML = r.report.map((x) => `<div>${esc(x)}</div>`).join('');
-  if (Object.keys(r.set.keys).length) { await selectPadSet(r.set.id); toast(`Set "${r.set.name}" pronto`); }
+  if (Object.keys(r.set.keys).length) {
+    // coloca o set novo no canal BASE
+    S.padLayers[0].src = r.set.id; saveS();
+    renderPadSets();
+    if (Pad.layers.length) { Pad.applyLayer(0); if (Pad.on) Pad.startLayer(0, 1.5); }
+    toast(`Set "${r.set.name}" pronto e colocado no canal BASE`);
+  }
 });
-

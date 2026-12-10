@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.8.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -74,8 +74,9 @@ const S = Object.assign({
   vsVol: 91, foneVol: 91, clickVol: 75,
   vsOut: '1', foneOut: '2', rehearsal: false,
   padVol: 60, padBright: 45, padFollow: true, padSet: 'syn:warm',
-  clickSound: 'seco', fadeSecs: 4, padXfade: 3, countMode: 'auto', confirmSwitch: true, keepAwake: true, sinkId: '',
+  clickSound: 'seco', fadeSecs: 4, padXfade: 3, countMode: '0', confirmSwitch: true, keepAwake: true, sinkId: '',
 }, JSON.parse(localStorage.getItem('meu-vs.settings') || '{}'));
+if (!S.countFix1) { S.countMode = '0'; S.countFix1 = true; } // antes vinha "automática" e tocava um compasso de click antes
 const saveS = () => localStorage.setItem('meu-vs.settings', JSON.stringify(S));
 
 const State = { songs: [], setlists: [], cur: null, curIndex: -1 };
@@ -248,41 +249,72 @@ const PAD_PRESETS = {
     name: 'Ambience', cut: 1100, lfo: 320, lfoRate: 0.03, dry: 0.3, wet: 1.35, mod: 'shimmer',
     notes: [[-12, 0.35, 'sine', 0], [0, 0.8, 'sawtooth', 14], [7, 0.6, 'sawtooth', 12], [12, 0.5, 'triangle', 0], [24, 0.22, 'sine', 0, 1], [31, 0.15, 'sine', 0, 1], [36, 0.1, 'sine', 0, 1]],
   },
+  shimmer: {
+    name: 'Shimmer', gain: 1.1, cut: 2600, lfo: 500, lfoRate: 0.04, dry: 0.35, wet: 1.4, mod: 'shimmer',
+    notes: [[0, 0.5, 'triangle', 6], [7, 0.4, 'sine', 0], [12, 0.7, 'sawtooth', 10, 1], [19, 0.45, 'sine', 0, 1], [24, 0.5, 'sine', 0, 1], [28, 0.25, 'sine', 0, 1], [31, 0.3, 'sine', 0, 1], [36, 0.2, 'sine', 0, 1]],
+  },
+  skybright: {
+    name: 'Sky Bright', gain: 1, cut: 4200, lfo: 700, lfoRate: 0.06, dry: 0.55, wet: 1.0, mod: 'breath',
+    notes: [[0, 0.6, 'sawtooth', 16], [7, 0.55, 'sawtooth', 14], [12, 0.6, 'sawtooth', 12], [19, 0.35, 'triangle', 0], [24, 0.3, 'sine', 0, 1], [31, 0.15, 'sine', 0, 1]],
+  },
   reverse: {
     name: 'Reverse', gain: 1.6, cut: 1300, lfo: 100, lfoRate: 0.05, dry: 0.45, wet: 1.0, mod: 'swell',
     notes: [[-12, 0.45, 'sine', 0], [0, 1, 'sawtooth', 12], [7, 0.75, 'sawtooth', 10], [12, 0.6, 'triangle', 0], [19, 0.2, 'sine', 0]],
   },
 };
-function padPresetId() {
-  const id = String(S.padSet || '');
-  return id.startsWith('syn:') && PAD_PRESETS[id.slice(4)] ? id.slice(4) : 'warm';
+// Pad Mix: 4 canais (BASE, CH2, CH3, CH4), cada um com timbre, volume e filtro próprios.
+const PAD_CHANNELS = ['BASE', 'CH2', 'CH3', 'CH4'];
+if (!Array.isArray(S.padLayers) || S.padLayers.length !== 4) {
+  const base = String(S.padSet || '').startsWith('syn:') || S.padSet ? (S.padSet || 'syn:warm') : 'syn:warm';
+  S.padLayers = [
+    { src: base, vol: 80, cut: 50 },
+    { src: 'syn:skybright', vol: 0, cut: 50 },
+    { src: 'syn:shimmer', vol: 0, cut: 50 },
+    { src: 'syn:reverse', vol: 0, cut: 50 },
+  ];
 }
+const SAMPLE_TONE = { cut: 3500, lfo: 0, lfoRate: 0.05, dry: 1, wet: 0.25 }; // pads gravados: já vêm com ambiência
+function layerTone(src) {
+  if (String(src).startsWith('syn:')) return PAD_PRESETS[src.slice(4)] || PAD_PRESETS.warm;
+  return SAMPLE_TONE;
+}
+const layerGain = (vol) => Math.pow(vol / 100, 2);
+// filtro do canal: 50 = timbre normal; para a direita abre (mais brilho), para a esquerda fecha
+const layerCut = (tone, cut) => Math.max(80, Math.min(20000, tone.cut * Math.pow(2, (cut - 50) / 18)));
+
 const Pad = {
-  on: false, key: null, voice: null,
+  on: false, key: null, layers: [],
   init() {
     const c = E.ctx;
     this.out = c.createGain();
     this.out.channelCount = 1; this.out.channelCountMode = 'explicit'; this.out.channelInterpretation = 'speakers';
-    // limitador: o pad nunca distorce, mesmo com o volume no máximo
+    // limitador: o pad nunca distorce, mesmo com tudo no máximo
     this.lim = c.createDynamicsCompressor();
     this.lim.threshold.value = -6; this.lim.knee.value = 3; this.lim.ratio.value = 20; this.lim.attack.value = 0.003; this.lim.release.value = 0.25;
     this.lim.channelCount = 1; this.lim.channelCountMode = 'explicit';
-    this.post = c.createGain(); this.post.gain.value = 0.5; // compensa o ganho automático do limitador
+    this.post = c.createGain(); this.post.gain.value = 0.5;
     this.post.channelCount = 1; this.post.channelCountMode = 'explicit';
     this.out.connect(this.lim).connect(this.post);
-    this.filter = c.createBiquadFilter(); this.filter.type = 'lowpass'; this.filter.Q.value = 0.5;
-    this.lfo = c.createOscillator(); this.lfo.frequency.value = 0.06;
-    this.lfoG = c.createGain(); this.lfoG.gain.value = 180;
-    this.lfo.connect(this.lfoG).connect(this.filter.frequency); this.lfo.start();
-    this.dry = c.createGain(); this.dry.gain.value = 0.45;
-    this.wet = c.createGain(); this.wet.gain.value = 0.9;
     this.verb = c.createConvolver(); this.verb.buffer = makeImpulse(c, 6);
-    this.filter.connect(this.dry).connect(this.out);
-    // caminho dos pads gravados (Meus pads): só um filtro de brilho, sem o reverb do sintetizado
-    this.sampleIn = c.createBiquadFilter(); this.sampleIn.type = 'lowpass'; this.sampleIn.Q.value = 0.3;
-    this.sampleIn.connect(this.out);
-    this.filter.connect(this.verb).connect(this.wet).connect(this.out);
-    this.setVol(); this.applyPreset();
+    this.verb.connect(this.out);
+    this.layers = PAD_CHANNELS.map(() => {
+      const L = {};
+      L.filter = c.createBiquadFilter(); L.filter.type = 'lowpass'; L.filter.Q.value = 0.5;
+      L.lfo = c.createOscillator(); L.lfo.frequency.value = 0.05;
+      L.lfoG = c.createGain(); L.lfoG.gain.value = 0;
+      L.lfo.connect(L.lfoG).connect(L.filter.frequency); L.lfo.start();
+      L.fader = c.createGain(); L.fader.gain.value = 0;
+      L.dry = c.createGain(); L.wet = c.createGain();
+      L.an = c.createAnalyser(); L.an.fftSize = 512; L.buf = new Float32Array(512);
+      L.filter.connect(L.fader);
+      L.fader.connect(L.dry).connect(this.out);
+      L.fader.connect(L.wet).connect(this.verb);
+      L.fader.connect(L.an);
+      L.voice = null;
+      return L;
+    });
+    this.setVol();
+    this.layers.forEach((_, i) => this.applyLayer(i));
   },
   route() {
     if (!this.post) return;
@@ -290,26 +322,22 @@ const Pad = {
     for (const ch of chans(outCode('vs'))) this.post.connect(E.merger, 0, ch);
   },
   setVol() { if (this.out) this.out.gain.setTargetAtTime(faderGain(S.padVol) * 8, E.ctx.currentTime, 0.05); },
-  // ajusta filtro, movimento e reverb para o timbre escolhido
-  applyPreset() {
-    if (!this.filter) return;
-    const P = PAD_PRESETS[padPresetId()], t = E.ctx.currentTime;
-    this.lfoG.gain.setTargetAtTime(P.lfo, t, 0.3);
-    this.lfo.frequency.setTargetAtTime(P.lfoRate, t, 0.3);
-    this.dry.gain.setTargetAtTime(P.dry, t, 0.3);
-    this.wet.gain.setTargetAtTime(P.wet, t, 0.3);
-    this.setBright();
+  // aplica timbre, volume e filtro do canal i
+  applyLayer(i) {
+    const L = this.layers[i]; if (!L) return;
+    const cfg = S.padLayers[i], tone = layerTone(cfg.src), t = E.ctx.currentTime;
+    L.lfoG.gain.setTargetAtTime(tone.lfo, t, 0.2);
+    L.lfo.frequency.setTargetAtTime(tone.lfoRate, t, 0.2);
+    L.dry.gain.setTargetAtTime(tone.dry, t, 0.2);
+    L.wet.gain.setTargetAtTime(tone.wet, t, 0.2);
+    L.filter.frequency.setTargetAtTime(layerCut(tone, cfg.cut), t, 0.06);
+    L.fader.gain.setTargetAtTime(layerGain(cfg.vol), t, 0.05);
   },
-  setBright() {
-    if (!this.filter) return;
-    const P = PAD_PRESETS[padPresetId()];
-    this.filter.frequency.setTargetAtTime(P.cut * Math.pow(2, (S.padBright - 45) / 25), E.ctx.currentTime, 0.1);
-    this.sampleIn.frequency.setTargetAtTime(900 * Math.pow(22, S.padBright / 100), E.ctx.currentTime, 0.1);
-  },
+  setBright() { this.layers.forEach((_, i) => this.applyLayer(i)); },
   songBpm() { return (E.song && +E.song.bpm ? +E.song.bpm * (E.rate || 1) : 0); },
-  makeVoice(k) {
-    const c = E.ctx, P = PAD_PRESETS[padPresetId()];
-    const g = c.createGain(); g.gain.value = 0; g.connect(this.filter);
+  synthVoice(presetId, k, dest) {
+    const c = E.ctx, P = PAD_PRESETS[presetId] || PAD_PRESETS.warm;
+    const g = c.createGain(); g.gain.value = 0; g.connect(dest);
     const mod = c.createGain(); mod.gain.value = 1; mod.connect(g);
     const oscs = [];
     const root = 48 + k - (k >= 7 ? 12 : 0);
@@ -341,6 +369,14 @@ const Pad = {
     if (P.mod === 'swell') lfoTo('sawtooth', (bpm || 80) / 60 / 4, 0.42, 14);    // cresce durante o compasso e cai: som "invertido"
     return { g, oscs };
   },
+  async voiceFor(i, k) {
+    const src = String(S.padLayers[i].src), dest = this.layers[i].filter;
+    if (src.startsWith('syn:')) return this.synthVoice(src.slice(4), k, dest);
+    if (typeof PadBank !== 'undefined') {
+      try { const v = await PadBank.makeVoice(k, src, dest); if (v) return v; } catch (e) { console.warn('pad', e); }
+    }
+    return this.synthVoice('warm', k, dest);
+  },
   release(v, xf) {
     const now = E.ctx.currentTime;
     v.g.gain.cancelScheduledValues(now);
@@ -349,28 +385,37 @@ const Pad = {
     v.oscs.forEach((o) => o.stop(now + xf + 0.1));
     setTimeout(() => v.g.disconnect(), (xf + 0.5) * 1000);
   },
+  // (re)inicia o canal i no tom atual
+  async startLayer(i, xf) {
+    const L = this.layers[i], k = this.key;
+    if (!this.on || k === null || S.padLayers[i].vol <= 0) return;
+    const token = (L.token = (L.token || 0) + 1);
+    const v = await this.voiceFor(i, k);
+    if (token !== L.token || !this.on || this.key !== k) { this.release(v, 0.05); return; }
+    const now = E.ctx.currentTime;
+    v.g.gain.setValueAtTime(0, now);
+    v.g.gain.linearRampToValueAtTime(1, now + xf);
+    if (L.voice) this.release(L.voice, xf);
+    L.voice = v;
+  },
+  stopLayer(i, xf) {
+    const L = this.layers[i];
+    L.token = (L.token || 0) + 1;
+    if (L.voice) { this.release(L.voice, xf); L.voice = null; }
+  },
   async play(k, xf = 3) {
     await E.init();
     if (E.ctx.state !== 'running') await E.ctx.resume();
     if (this.on && this.key === k) return;
     this.key = k; this.on = true;
-    let v = null;
-    if (typeof PadBank !== 'undefined' && PadBank.current()) {
-      try { v = await PadBank.makeVoice(k); } catch (e) { console.warn('pad', e); }
-    }
-    if (!v) v = this.makeVoice(k);
-    if (this.key !== k || !this.on) { this.release(v, 0.05); return; } // trocou de novo enquanto carregava
-    const now = E.ctx.currentTime;
-    v.g.gain.setValueAtTime(0, now);
-    v.g.gain.linearRampToValueAtTime(1, now + xf);
-    if (this.voice) this.release(this.voice, xf);
-    this.voice = v; this.key = k; this.on = true;
+    await Promise.all(this.layers.map((_, i) => (S.padLayers[i].vol > 0 ? this.startLayer(i, xf) : null)));
     Wake.on();
   },
   stop(xf = 3) {
-    if (this.voice) { this.release(this.voice, xf); this.voice = null; }
+    this.layers.forEach((_, i) => this.stopLayer(i, xf));
     this.on = false;
   },
+  usesBpm() { return S.padLayers.some((l) => l.vol > 0 && (l.src === 'syn:pulse' || l.src === 'syn:reverse')); },
 };
 
 /* ====================== tela ligada ====================== */
@@ -743,7 +788,6 @@ function renderPad() {
   $('#pad-toggle').textContent = Pad.on ? `Pad: ${KEYS[Pad.key]} (toque p/ desligar)` : 'Pad: desligado';
   $('#pad-follow').checked = S.padFollow;
   $('#pad-vol').value = S.padVol;
-  $('#pad-bright').value = S.padBright;
   $('#pad-keys').innerHTML = KEYS.map((k, i) => `<button data-k="${i}" class="${Pad.on && Pad.key === i ? 'cur' : ''}">${k}</button>`).join('');
 }
 
@@ -817,7 +861,7 @@ async function loadSong(song, index) {
     if (Pad.on && S.padFollow) {
       const k = parseKey(song.key);
       if (k !== null) {
-        if (k === Pad.key && ['pulse', 'reverse'].includes(padPresetId()) && !PadBank.current()) Pad.key = null; // refaz no BPM novo
+        if (k === Pad.key && Pad.usesBpm()) Pad.key = null; // refaz no BPM novo
         Pad.play(k, S.padXfade + 1);
       }
     }
@@ -953,7 +997,7 @@ $('#pad-keys').addEventListener('click', (e) => {
 });
 $('#pad-follow').addEventListener('change', (e) => { S.padFollow = e.target.checked; saveS(); });
 $('#pad-vol').addEventListener('input', (e) => { S.padVol = +e.target.value; saveS(); Pad.setVol(); });
-$('#pad-bright').addEventListener('input', (e) => { S.padBright = +e.target.value; saveS(); Pad.setBright(); });
+
 
 const mixerRoot = $('#view-palco');
 mixerRoot.addEventListener('input', (e) => {
@@ -981,6 +1025,7 @@ $('#mixer').addEventListener('click', (e) => {
 function uiLoop() {
   requestAnimationFrame(uiLoop);
   TV.frame();
+  if (typeof padMeters === 'function' && Pad.on && $('#view-palco').classList.contains('active')) padMeters();
   if (!$('#view-palco').classList.contains('active')) return;
   if (!seeking) {
     $('#t-pos').textContent = fmt(E.pos);
