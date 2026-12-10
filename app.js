@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.8.2';
+const APP_VERSION = '1.9.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -153,7 +153,7 @@ const E = {
     } catch (e) { return false; }
     this.hwRate = hw;
     if (hw && Math.abs(hw - this.ctx.sampleRate) > 1) {
-      if (this.playing) return false; // nunca mexe no meio da música; ajusta quando parar
+      if (this.playing || (typeof Metro !== 'undefined' && Metro.on)) return false; // nunca mexe tocando; ajusta quando parar
       await this.rebuild();
       toast(`A saída de áudio mudou (${hw} Hz). Áudio reajustado.`, 4000);
       return true;
@@ -236,6 +236,7 @@ function applyRouting() {
   if (E.song) for (const t of E.song.tracks) r[t.id] = chans(outCode(t.role));
   E.send({ type: 'route', r, clickCh: chans(outCode('fone')) });
   Pad.route();
+  if (typeof Metro !== 'undefined') Metro.route();
 }
 function applyGains() {
   if (!E.ready) return;
@@ -251,6 +252,7 @@ function applyGains() {
     }
   }
   E.send({ type: 'gains', g, click: faderGain(S.clickVol) * faderGain(S.foneVol) * 0.8 });
+  if (typeof Metro !== 'undefined') Metro.setVol();
 }
 function applyClick() {
   const s = E.song;
@@ -619,6 +621,7 @@ function showView(v) {
   if (v === 'musicas') renderSongList();
   if (v === 'setlists') renderSetlists();
   if (v === 'ajustes') renderAjustes();
+  if (v === 'click' && typeof renderMetro === 'function') renderMetro();
   window.scrollTo(0, 0);
 }
 document.querySelectorAll('.tab, #btn-settings').forEach((b) => b.addEventListener('click', () => showView(b.dataset.view)));
@@ -1100,10 +1103,12 @@ function renderSongList() {
   $('#song-editor').classList.add('hidden');
   const songs = [...State.songs].sort((a, b) => a.name.localeCompare(b.name));
   $('#song-list').innerHTML = songs.length
-    ? songs.map((s) => `<div class="item"><div class="t open-song" data-open="${s.id}"><b>${esc(s.name)}</b><small>${[s.bpm ? s.bpm + ' BPM' : '', s.key ? 'Tom ' + esc(s.key) : '', s.tracks.length + ' pistas'].filter(Boolean).join(' · ')}</small></div><button data-edit="${s.id}">Editar</button></div>`).join('')
+    ? songs.map((s) => `<div class="item"><div class="t open-song" data-open="${s.id}"><b>${esc(s.name)}</b><small>${[s.bpm ? s.bpm + ' BPM' : '', s.key ? 'Tom ' + esc(s.key) : '', s.tracks.length + ' pistas'].filter(Boolean).join(' · ')}</small></div><button data-edit="${s.id}">Editar</button><button class="danger delbtn" data-del="${s.id}" aria-label="Excluir"><svg viewBox="0 0 24 24"><path d="M9 3h6l1 2h4v2H4V5h4zM6 9h12l-1 12H7z"/></svg></button></div>`).join('')
     : '<div class="empty">Nenhuma música ainda.<br>Toque em "+ Nova música" e adicione as pistas.</div>';
 }
 $('#song-list').addEventListener('click', async (e) => {
+  const d = e.target.closest('[data-del]');
+  if (d) { if (await deleteSong(d.dataset.del)) { renderSongList(); renderPalco(); } return; }
   const b = e.target.closest('[data-edit]');
   if (b) { openSongEditor(songById(b.dataset.edit)); return; }
   const o = e.target.closest('[data-open]');
@@ -1259,23 +1264,29 @@ $('#ed-save').addEventListener('click', async () => {
   if (wasLoaded) toast('Salva. As mudanças entram quando você recarregar a música.');
   renderSongList();
 });
-$('#ed-delete').addEventListener('click', async () => {
-  if (!draft) return;
-  if (!confirm('Excluir a música "' + draft.name + '" e todas as pistas dela deste aparelho? Não dá para desfazer.')) return;
-  const song = songById(draft.id);
-  if (E.song && E.song.id === draft.id) {
-    if (E.playing) return toast('Pare a música antes de excluir');
+// exclui a música, as pistas dela e tira dos setlists
+async function deleteSong(id, extraPcm = []) {
+  const song = songById(id);
+  const name = song ? song.name : (draft && draft.name) || 'música';
+  if (!confirm(`Excluir a música "${name}" e todas as pistas dela deste aparelho? Não dá para desfazer.`)) return false;
+  if (E.song && E.song.id === id) {
+    if (E.playing) { toast('Pare a música antes de excluir'); return false; }
     E.song = null; E.duration = 0; E.send({ type: 'load', tracks: [], duration: 0 });
   }
-  const ids = new Set([...(song ? song.tracks.map((t) => t.id) : []), ...draftNewPcm]);
-  for (const id of ids) await DB.del('pcm', id).catch(() => {});
-  await DB.del('songs', draft.id);
-  State.songs = State.songs.filter((s) => s.id !== draft.id);
+  const ids = new Set([...(song ? song.tracks.map((t) => t.id) : []), ...extraPcm]);
+  for (const pid of ids) await DB.del('pcm', pid).catch(() => {});
+  await DB.del('songs', id);
+  State.songs = State.songs.filter((s) => s.id !== id);
   for (const sl of State.setlists) {
-    if (sl.songIds.includes(draft.id)) { sl.songIds = sl.songIds.filter((x) => x !== draft.id); await DB.put('setlists', sl); }
+    if (sl.songIds.includes(id)) { sl.songIds = sl.songIds.filter((x) => x !== id); await DB.put('setlists', sl); }
   }
-  draft = null;
   toast('Música excluída');
+  return true;
+}
+$('#ed-delete').addEventListener('click', async () => {
+  if (!draft) return;
+  if (!(await deleteSong(draft.id, draftNewPcm))) return;
+  draft = null; draftNewPcm = [];
   renderSongList();
 });
 
@@ -1286,10 +1297,12 @@ function renderSetlists() {
   $('#setlist-editor').classList.add('hidden');
   $('#setlist-list').innerHTML = State.setlists.length
     ? State.setlists.map((s) => `<div class="item"><div class="t"><b>${esc(s.name)}</b><small>${s.songIds.length} ${s.songIds.length === 1 ? "música" : "músicas"}${s.id === S.activeSetlist ? ' · <span style="color:var(--ok)">no palco</span>' : ''}</small></div>
-        <button data-use="${s.id}">Usar</button><button data-edit="${s.id}">Editar</button></div>`).join('')
+        <button data-use="${s.id}">Usar</button><button data-edit="${s.id}">Editar</button><button class="danger delbtn" data-del="${s.id}" aria-label="Excluir"><svg viewBox="0 0 24 24"><path d="M9 3h6l1 2h4v2H4V5h4zM6 9h12l-1 12H7z"/></svg></button></div>`).join('')
     : '<div class="empty">Nenhum setlist.<br>Crie um com a ordem das músicas do culto.</div>';
 }
-$('#setlist-list').addEventListener('click', (e) => {
+$('#setlist-list').addEventListener('click', async (e) => {
+  const d = e.target.closest('[data-del]');
+  if (d) { if (await deleteSetlist(d.dataset.del)) renderSetlists(); return; }
   const u = e.target.closest('[data-use]');
   if (u) { S.activeSetlist = u.dataset.use; saveS(); toast('Setlist no palco'); showView('palco'); return; }
   const b = e.target.closest('[data-edit]');
@@ -1338,12 +1351,17 @@ $('#sl-save').addEventListener('click', async () => {
   if (isNew) { S.activeSetlist = slDraft.id; saveS(); }
   slDraft = null; toast('Setlist salvo'); renderSetlists();
 });
+async function deleteSetlist(id) {
+  const sl = State.setlists.find((s) => s.id === id); if (!sl) return false;
+  if (!confirm(`Excluir o setlist "${sl.name}"? As músicas continuam salvas.`)) return false;
+  await DB.del('setlists', id);
+  State.setlists = State.setlists.filter((s) => s.id !== id);
+  if (S.activeSetlist === id) { S.activeSetlist = ''; saveS(); }
+  toast('Setlist excluído');
+  return true;
+}
 $('#sl-delete').addEventListener('click', async () => {
-  if (!confirm('Excluir o setlist "' + slDraft.name + '"? As músicas continuam salvas.')) return;
-  await DB.del('setlists', slDraft.id);
-  State.setlists = State.setlists.filter((s) => s.id !== slDraft.id);
-  if (S.activeSetlist === slDraft.id) { S.activeSetlist = ''; saveS(); }
-  slDraft = null; renderSetlists();
+  if (slDraft && (await deleteSetlist(slDraft.id))) { slDraft = null; renderSetlists(); }
 });
 
 /* ====================== AJUSTES ====================== */

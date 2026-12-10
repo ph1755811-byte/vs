@@ -289,3 +289,30 @@ button{touch-action:manipulation;-webkit-user-select:none;user-select:none}
 .panel.pad #pad-toggle{flex:none;padding:8px 12px}
 
 .ratewarn{color:var(--warn)!important}
+
+/* ===== lixeira nas listas ===== */
+.delbtn{min-width:40px;padding:6px 8px!important}
+.delbtn svg{width:18px;height:18px;fill:currentColor;display:block}
+
+/* ===== aba Click ===== */
+.metro{max-width:520px;margin:0 auto;padding-top:6px}
+.metro-bpm{display:flex;align-items:center;justify-content:center;gap:6px}
+.metro-bpm button{min-width:48px;min-height:48px;font-weight:700;font-size:16px}
+.metro-val{display:flex;flex-direction:column;align-items:center}
+.metro-val input{width:130px;text-align:center;font-size:44px;font-weight:800;background:transparent;border:none;min-height:0;padding:0;color:var(--text);font-variant-numeric:tabular-nums}
+.metro-val small{color:var(--muted);font-weight:700;letter-spacing:2px}
+#m-bpm-range{width:100%;margin:6px 0}
+.metro-dots{display:flex;justify-content:center;gap:10px;margin:10px 0 14px}
+.metro-dots i{display:flex;align-items:center;justify-content:center;width:38px;height:38px;border-radius:50%;background:var(--panel2);border:2px solid var(--line);font-style:normal;font-weight:700;color:var(--muted);transition:background .05s}
+.metro-dots i.acc{border-color:var(--warn)}
+.metro-dots i.lit{background:var(--ok);color:#15170a;border-color:var(--ok)}
+.metro-dots i.acc.lit{background:var(--warn);border-color:var(--warn)}
+.metro-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}
+.metro-start{min-height:84px;font-size:15px}
+.metro-start .ico-pause{display:none}
+.metro-start.playing .ico-play{display:none}
+.metro-start.playing .ico-pause{display:block}
+.metro-tap{min-height:84px;font-size:26px;font-weight:800;border-radius:14px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+.metro-tap small{font-size:11px;font-weight:500;color:var(--muted)}
+.metro-tap.hit{background:var(--warn);color:#2a1a00}
+.metro label>input[type=range]{display:block;width:100%;margin-top:2px}

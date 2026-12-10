@@ -20,6 +20,7 @@
     <button data-view="palco" class="tab active">Palco</button>
     <button data-view="musicas" class="tab">Músicas</button>
     <button data-view="setlists" class="tab">Setlists</button>
+    <button data-view="click" class="tab">Click</button>
   </nav>
   <button id="btn-settings" class="iconbtn" data-view="ajustes" aria-label="Configurações"><svg viewBox="0 0 24 24"><path d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.5 7.5 0 0 0-1.7-1L15 3.2h-4l-.4 2.7a7.5 7.5 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.2 1.6 2 3.5 2.5-1a7.5 7.5 0 0 0 1.7 1l.4 2.7h4l.4-2.7a7.5 7.5 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5A3.5 3.5 0 1 1 13 8.5a3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg></button>
   <button id="btn-lock" class="iconbtn" aria-label="Travar tela"><svg viewBox="0 0 24 24"><path d="M7 10V7a5 5 0 0 1 10 0v3h1a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V11a1 1 0 0 1 1-1zm2 0h6V7a3 3 0 0 0-6 0z"/></svg></button>
@@ -178,6 +179,38 @@
     </div>
   </section>
 
+  <!-- ================= CLICK ================= -->
+  <section id="view-click" class="view">
+    <div class="metro">
+      <div class="metro-bpm">
+        <button data-mstep="-5">−5</button><button data-mstep="-1">−1</button>
+        <div class="metro-val"><input id="m-bpm" type="number" inputmode="decimal" min="30" max="260" step="0.5"><small>BPM</small></div>
+        <button data-mstep="1">+1</button><button data-mstep="5">+5</button>
+      </div>
+      <input type="range" id="m-bpm-range" min="30" max="260" step="1">
+      <div id="m-dots" class="metro-dots"></div>
+      <div class="metro-actions">
+        <button id="m-start" class="tbtn play metro-start"><svg viewBox="0 0 24 24" class="ico-play"><path d="M7 4.5v15l13-7.5z"/></svg><svg viewBox="0 0 24 24" class="ico-pause"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg><span id="m-start-label">Iniciar click</span></button>
+        <button id="m-tap" class="metro-tap">TAP<small>toque no ritmo</small></button>
+      </div>
+      <div class="grid2">
+        <label>Compasso<select id="m-meter">
+          <option value="2/4">2/4</option><option value="3/4">3/4</option><option value="4/4">4/4</option><option value="5/4">5/4</option><option value="6/8">6/8</option><option value="7/8">7/8</option>
+        </select></label>
+        <label>Subdivisão<select id="m-sub">
+          <option value="1">Só os tempos (semínima)</option>
+          <option value="2">Colcheias</option>
+          <option value="3">Tercinas</option>
+          <option value="4">Semicolcheias</option>
+        </select></label>
+      </div>
+      <label class="chk"><input type="checkbox" id="m-accent"> Acentuar o 1º tempo do compasso</label>
+      <label>Volume do click<input type="range" id="m-vol" min="0" max="100"></label>
+      <label>Usar o BPM de uma música salva<select id="m-song"></select></label>
+      <p class="hint">O click sai só pela saída do fone dos músicos (a mesma do click das músicas), nunca no PA. O som do click (seco, madeira ou bip) muda em ⚙️ Preferências.</p>
+    </div>
+  </section>
+
   <!-- ================= AJUSTES ================= -->
   <section id="view-ajustes" class="view">
     <h2>Ajustes</h2>
@@ -294,6 +327,7 @@
 <script src="analysis.js"></script>
 <script src="app.js"></script>
 <script src="pads.js"></script>
+<script src="metro.js"></script>
 <script src="backup.js"></script>
 </body>
 </html>
