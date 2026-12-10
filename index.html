@@ -309,8 +309,10 @@
 </div>
 <div id="sheet" class="sheet hidden">
   <div class="sheet-box">
-    <div class="sheet-title">Marcar parte em <b id="sheet-time">0:00</b></div>
+    <div class="sheet-title"><span id="sheet-label">Marcar parte em</span> <b id="sheet-time">0:00</b></div>
     <div id="sheet-grid" class="sheet-grid"></div>
+    <button id="sheet-custom" class="sheet-wide">✎ Outro nome…</button>
+    <button id="sheet-del" class="danger sheet-wide hidden">Excluir esta parte</button>
     <button id="sheet-cancel">Cancelar</button>
   </div>
 </div>
@@ -330,6 +332,7 @@
   <div class="sheet-box">
     <div id="ed-sheet-title" class="sheet-title"></div>
     <div id="ed-sheet-grid" class="sheet-grid"></div>
+    <button id="ed-sheet-custom" class="sheet-wide">✎ Outro nome…</button>
     <button id="ed-sheet-del" class="danger hidden" style="width:100%;margin-bottom:8px">Excluir esta parte</button>
     <button id="ed-sheet-cancel">Cancelar</button>
   </div>

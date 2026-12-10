@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.1.1';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -1058,29 +1058,64 @@ const seekEl = $('#seek');
 seekEl.addEventListener('input', () => { seeking = true; $('#t-pos').textContent = fmt(seekEl.value / 1000 * E.duration); });
 seekEl.addEventListener('change', () => { E.seek(seekEl.value / 1000 * E.duration); seeking = false; });
 
+// tocar no cartão: vai para a parte · segurar o cartão: renomear ou excluir
+let mkHold = null, mkHeld = false;
+$('#marker-list').addEventListener('pointerdown', (e) => {
+  const b = e.target.closest('.mk'); if (!b) return;
+  mkHeld = false;
+  clearTimeout(mkHold);
+  mkHold = setTimeout(() => { mkHeld = true; openPartSheet('rename', +b.dataset.t); if (navigator.vibrate) navigator.vibrate(15); }, 550);
+});
+['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => $('#marker-list').addEventListener(ev, () => clearTimeout(mkHold)));
+$('#marker-list').addEventListener('contextmenu', (e) => e.preventDefault());
 $('#marker-list').addEventListener('click', (e) => {
   const b = e.target.closest('.mk'); if (!b) return;
+  if (mkHeld) { mkHeld = false; return; } // foi um "segurar", não um toque
   E.seek(+b.dataset.t);
   if (E.loop) { const sec = currentSection(); if (sec) E.setLoop({ a: sec.a, b: sec.b }); }
 });
 const PART_NAMES = ['INTRO', 'VERSO A', 'VERSO B', 'PRÉ-REFRÃO', 'REFRÃO', 'PONTE', 'FINAL'];
-let sheetTime = 0;
+let sheetTime = 0, sheetMode = 'add';
 $('#sheet-grid').innerHTML = PART_NAMES.map((n) => `<button data-part="${n}" style="--c:${secColor(n)}">${n}</button>`).join('');
-$('#btn-mark').addEventListener('click', () => {
+function openPartSheet(mode, t) {
   if (!E.song) return toast('Carregue uma música');
-  sheetTime = Math.round(Math.max(0, E.pos) * 100) / 100;
+  sheetMode = mode; sheetTime = Math.round(Math.max(0, t) * 100) / 100;
+  $('#sheet-label').textContent = mode === 'rename' ? 'Renomear a parte em' : 'Marcar parte em';
   $('#sheet-time').textContent = fmt(sheetTime);
+  $('#sheet-del').classList.toggle('hidden', mode !== 'rename');
   $('#sheet').classList.remove('hidden');
-});
-$('#sheet-cancel').addEventListener('click', () => $('#sheet').classList.add('hidden'));
-$('#sheet').addEventListener('click', (e) => {
-  if (e.target.id === 'sheet') { $('#sheet').classList.add('hidden'); return; }
-  const b = e.target.closest('[data-part]'); if (!b || !E.song) return;
-  E.song.markers = (E.song.markers || []).filter((m) => Math.abs(m.t - sheetTime) > 0.5);
-  E.song.markers.push({ name: b.dataset.part, t: sheetTime });
+}
+function setPartName(name) {
+  name = String(name || '').trim().toUpperCase();
+  if (!name || !E.song) return;
+  E.song.markers = E.song.markers || [];
+  const m = E.song.markers.find((x) => Math.abs(x.t - sheetTime) < 0.05);
+  if (sheetMode === 'rename' && m) { m.name = name; m.auto = false; }
+  else {
+    E.song.markers = E.song.markers.filter((x) => Math.abs(x.t - sheetTime) > 0.5);
+    E.song.markers.push({ name, t: sheetTime, auto: false });
+  }
   saveSongSoon(E.song); renderMarkers();
   $('#sheet').classList.add('hidden');
-  toast(`${b.dataset.part} marcado em ${fmt(sheetTime)}`);
+  toast(`${name} em ${fmt(sheetTime)}`);
+}
+$('#btn-mark').addEventListener('click', () => openPartSheet('add', E.pos));
+$('#sheet-cancel').addEventListener('click', () => $('#sheet').classList.add('hidden'));
+$('#sheet-custom').addEventListener('click', () => {
+  const cur = E.song && (E.song.markers || []).find((x) => Math.abs(x.t - sheetTime) < 0.05);
+  const name = prompt('Nome da parte:', cur ? cur.name : '');
+  if (name) setPartName(name);
+});
+$('#sheet-del').addEventListener('click', () => {
+  if (!E.song) return;
+  E.song.markers = (E.song.markers || []).filter((x) => Math.abs(x.t - sheetTime) >= 0.05);
+  saveSongSoon(E.song); renderMarkers();
+  $('#sheet').classList.add('hidden'); toast('Parte excluída');
+});
+$('#sheet').addEventListener('click', (e) => {
+  if (e.target.id === 'sheet') { $('#sheet').classList.add('hidden'); return; }
+  const b = e.target.closest('[data-part]'); if (!b) return;
+  setPartName(b.dataset.part);
 });
 function toggleLoop() {
   if (!E.song) return;

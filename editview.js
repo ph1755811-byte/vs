@@ -185,6 +185,21 @@ $('#ed-sheet-del').addEventListener('click', () => {
   EV.closeSheet(); renderDraftMarkers(); toast('Parte excluída');
 });
 $('#ed-sheet-cancel').addEventListener('click', () => EV.closeSheet());
+// nome livre (além dos 7 padrões)
+$('#ed-sheet-custom').addEventListener('click', () => {
+  if (!draft) return;
+  draft.markers = [...(draft.markers || [])].sort((a, c) => a.t - c.t);
+  const cur = EV.sheetMode === 'rename' ? draft.markers[EV.sheetIndex] : null;
+  let name = prompt('Nome da parte:', cur ? cur.name : '');
+  name = String(name || '').trim().toUpperCase();
+  if (!name) return;
+  if (cur) { cur.name = name; cur.auto = false; }
+  else {
+    draft.markers = draft.markers.filter((m) => Math.abs(m.t - EV.sheetTime) > 0.3);
+    draft.markers.push({ name, t: EV.sheetTime, auto: false });
+  }
+  EV.closeSheet(); renderDraftMarkers(); toast(`${name} em ${fmt(EV.sheetTime)}`);
+});
 
 // ouvir a música a partir do ponto escolhido (para conferir onde cada parte começa)
 $('#ed-play').addEventListener('click', async () => {

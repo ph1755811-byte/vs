@@ -333,3 +333,6 @@ button{touch-action:manipulation;-webkit-user-select:none;user-select:none}
 .pch-param input{flex:1}
 .pp-label{font-size:11px;font-weight:700;color:var(--warn);width:44px}
 .pp-val{font-size:11px;color:var(--muted);width:78px;text-align:right}
+
+.sheet-wide{width:100%;margin-bottom:8px}
+.sec-grid .mk{-webkit-touch-callout:none}
