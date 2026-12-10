@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.1.1';
+const APP_VERSION = '1.2.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -151,10 +151,12 @@ const E = {
   async load(song) {
     await this.init();
     const tracks = [], transfer = [];
+    this.wave = {};
     let dur = 0;
     for (const t of song.tracks) {
       const p = await DB.get('pcm', t.id);
       if (!p) continue;
+      this.wave[t.id] = wavePeaks(new Int16Array(p.data), 1200);
       tracks.push({ id: t.id, buf: p.data, sr: p.sr });
       transfer.push(p.data);
       dur = Math.max(dur, p.len / p.sr);
@@ -336,125 +338,109 @@ async function importFile(file) {
   const id = uid();
   const name = file.name.replace(/\.[^.]+$/, '').replace(/^\d+[\s._-]+/, '');
   const role = FONE_RE.test(name) ? 'fone' : 'vs';
-  const tempo = detectTrackTempo(pcm, audio.sampleRate, name, role);
   await DB.put('pcm', { id, sr: audio.sampleRate, len, data: pcm.buffer });
-  return { track: { id, name, role, vol: 91, mute: false, solo: false, dur: len / audio.sampleRate }, tempo };
+  return { id, name, role, vol: 91, mute: false, solo: false, dur: len / audio.sampleRate };
 }
 
-/* ====================== detecção de BPM ====================== */
-const CLICK_RE = /click|clique|metr[oô]/i;
-
-function bpmFromName(s) {
-  const m = String(s || '').match(/(\d{2,3}(?:[.,]\d+)?)\s*-?\s*bpm/i) || String(s || '').match(/bpm\s*-?\s*(\d{2,3}(?:[.,]\d+)?)/i);
-  if (!m) return null;
-  const v = parseFloat(m[1].replace(',', '.'));
-  return v >= 40 && v <= 240 ? v : null;
-}
+/* ====================== análise da música (BPM, click, partes) ====================== */
+const yieldUI = () => new Promise((r) => setTimeout(r, 0));
 function niceBpm(b) {
   const r = Math.round(b);
-  return Math.abs(b - r) < 0.2 ? r : Math.round(b * 10) / 10;
+  return Math.abs(b - r) < 0.05 ? r : Math.round(b * 100) / 100;
 }
-// envelope: pico absoluto por janela (hop em segundos)
-function envelope(pcm, sr, hop, maxSecs) {
-  const h = Math.max(1, Math.round(sr * hop));
-  const n = Math.min(Math.floor(pcm.length / h), maxSecs ? Math.floor(maxSecs / hop) : Infinity);
-  const e = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    let m = 0;
-    const o = i * h;
-    for (let j = 0; j < h; j++) { const v = pcm[o + j]; const a = v < 0 ? -v : v; if (a > m) m = a; }
-    e[i] = m / 32768;
+// lê as pistas do aparelho, uma de cada vez, e analisa
+async function analyzeSong(tracks, songName, beats, onStep) {
+  let nameBpm = bpmFromName(songName);
+  let clickRes = null, dur = 0;
+  const envs = [];
+  const hasClickTrack = tracks.some((t) => CLICK_RE.test(t.name));
+  for (let i = 0; i < tracks.length; i++) {
+    const t = tracks[i];
+    if (onStep) onStep(`Analisando ${i + 1} de ${tracks.length}: ${t.name}`);
+    await yieldUI();
+    if (!nameBpm) nameBpm = bpmFromName(t.name);
+    const p = await DB.get('pcm', t.id);
+    if (!p) continue;
+    const pcm = new Int16Array(p.data);
+    dur = Math.max(dur, p.len / p.sr);
+    if (CLICK_RE.test(t.name)) {
+      const c = clickTempo(pcm, p.sr, beats);
+      if (c) clickRes = c;
+      continue;
+    }
+    envs.push({ name: t.name, role: t.role, e: envelope(pcm, p.sr, AN_HOP) });
   }
-  return e;
-}
-// Pista de click: mede o intervalo entre as batidas (bem preciso)
-function clickTempo(pcm, sr) {
-  const hop = 0.002;
-  const e = envelope(pcm, sr, hop, 600);
-  let mx = 0;
-  for (let i = 0; i < e.length; i++) if (e[i] > mx) mx = e[i];
-  if (mx < 0.01) return null;
-  const thr = mx * 0.3;
-  const on = [];
-  let last = -1e9;
-  for (let i = 1; i < e.length; i++) {
-    if (e[i] >= thr && e[i - 1] < thr && (i - last) * hop > 0.12) { on.push(i * hop); last = i; }
-  }
-  if (on.length < 8) return null;
-  const iv = [];
-  for (let i = 1; i < on.length; i++) { const d = on[i] - on[i - 1]; if (d > 0.2 && d < 2) iv.push(d); }
-  if (iv.length < 6) return null;
-  const med = [...iv].sort((a, b) => a - b)[iv.length >> 1];
-  const good = iv.filter((d) => Math.abs(d - med) / med < 0.04);
-  if (good.length < iv.length * 0.5) return null;
-  // regressão linear das batidas "boas" para achar o período exato
-  const beatLen = good.reduce((a, b) => a + b, 0) / good.length;
-  const bpm = 60 / beatLen;
-  return { bpm, offset: on[0] % beatLen, conf: good.length / iv.length, src: 'click' };
-}
-// Música (sem click): autocorrelação dos ataques, aproximado
-function musicTempo(pcm, sr) {
-  const hop = 0.005;
-  const e = envelope(pcm, sr, hop, 240);
-  let s = 0;
-  while (s < e.length && e[s] < 0.02) s++;
-  const n = Math.min(e.length - s, Math.round(90 / hop));
-  if (n < Math.round(10 / hop)) return null;
+  if (onStep) onStep('Encontrando o andamento e as partes...');
+  await yieldUI();
+  // ataques de todas as pistas de PA somados
+  const n = envs.reduce((m, x) => Math.max(m, x.e.length), 0);
   const f = new Float32Array(n);
-  let mean = 0;
-  for (let i = 1; i < n; i++) { const d = e[s + i] - e[s + i - 1]; f[i] = d > 0 ? d : 0; mean += f[i]; }
-  mean /= n;
-  for (let i = 0; i < n; i++) f[i] -= mean;
-  const minLag = Math.round(60 / 190 / hop), maxLag = Math.round(60 / 55 / hop);
-  const ac = new Float32Array(maxLag + 2);
-  let best = -Infinity, bestLag = 0, sum = 0, cnt = 0;
-  for (let lag = minLag - 1; lag <= maxLag + 1; lag++) {
-    let a = 0;
-    for (let i = 0; i + lag < n; i++) a += f[i] * f[i + lag];
-    ac[lag] = a;
-    if (lag < minLag || lag > maxLag) continue;
-    sum += Math.abs(a); cnt++;
-    const bpm = 60 / (lag * hop);
-    const w = Math.exp(-0.5 * Math.pow(Math.log2(bpm / 110) / 0.8, 2)); // prefere andamentos comuns
-    if (a * w > best) { best = a * w; bestLag = lag; }
+  for (const x of envs) {
+    if (x.role !== 'vs') continue;
+    const e = x.e;
+    for (let i = 1; i < e.length; i++) { const d = e[i] - e[i - 1]; if (d > 0) f[i] += d; }
   }
-  if (!bestLag || ac[bestLag] <= 0) return null;
-  const y0 = ac[bestLag - 1], y1 = ac[bestLag], y2 = ac[bestLag + 1];
-  const den = y0 - 2 * y1 + y2;
-  const lag = bestLag + (den ? 0.5 * (y0 - y2) / den : 0);
-  return { bpm: 60 / (lag * hop), conf: y1 / (sum / cnt || 1), src: 'musica' };
+  let bpm = null, offset = 0, src = null;
+  if (clickRes) {
+    bpm = nameBpm || clickRes.bpm; offset = clickRes.offset; src = 'click';
+  } else if (n) {
+    const est = nameBpm || tempoFromOnset(f);
+    if (est) {
+      const g = fitGrid(f, est, beats, !!nameBpm);
+      bpm = g.bpm; offset = g.offset; src = nameBpm ? 'nome' : 'musica';
+    }
+  }
+  if (bpm) bpm = niceBpm(bpm);
+  const sections = bpm ? detectSections(envs, bpm, offset, beats, dur) : [];
+  return { bpm, offset, src, sections, hasClickTrack };
 }
-function detectTrackTempo(pcm, sr, name, role) {
+
+const SRC_LABEL = { nome: 'pelo nome do arquivo', click: 'pela pista de click', musica: 'pela música' };
+// aplica o resultado no editor
+async function runAnalysis(manual) {
+  if (!draft || !draft.tracks.length) { if (manual) toast('Adicione as pistas primeiro'); return; }
+  const beats = Math.max(1, Math.min(12, +$('#ed-beats').value || 4));
+  loading(true, 'Analisando a música...');
+  let r;
   try {
-    const nb = bpmFromName(name);
-    if (nb) return { bpm: nb, src: 'nome', conf: 10 };
-    if (CLICK_RE.test(name)) return clickTempo(pcm, sr);
-    if (role === 'vs') return musicTempo(pcm, sr);
-  } catch (e) { console.warn('tempo', e); }
-  return null;
-}
-const SRC_LABEL = { nome: 'pelo nome do arquivo', click: 'pela pista de click', musica: 'pela música (aproximado, confira)' };
-function applyDetectedTempo(cands, manual) {
-  cands = cands.filter(Boolean);
-  const by = (src) => cands.filter((c) => c.src === src).sort((a, b) => b.conf - a.conf)[0];
-  const best = by('nome') || by('click') || by('musica');
-  if (!best) { if (manual) toast('Não consegui detectar o BPM. Digite manualmente.', 4000); return; }
-  const bpm = niceBpm(best.bpm);
-  const cur = +$('#ed-bpm').value;
-  if (cur && !manual && Math.abs(cur - bpm) > 0.5) {
-    toast(`BPM detectado: ${bpm}. Mantive o que você digitou (${cur}).`, 5000);
-    return;
+    r = await analyzeSong(draft.tracks, $('#ed-name').value, beats, (msg) => loading(true, msg));
+  } catch (e) {
+    console.error(e); loading(false); toast('Não consegui analisar: ' + e.message, 5000); return;
   }
-  $('#ed-bpm').value = bpm;
-  if (best.src === 'click' && best.offset != null) $('#ed-offset').value = best.offset.toFixed(3);
-  toast(`BPM ${bpm} detectado ${SRC_LABEL[best.src]}`, 5000);
+  loading(false);
+  const msgs = [];
+  if (r.bpm) {
+    const cur = +$('#ed-bpm').value;
+    if (cur && !manual && Math.abs(cur - r.bpm) > 0.5) {
+      msgs.push(`BPM detectado ${r.bpm}, mantive o seu (${cur})`);
+    } else {
+      $('#ed-bpm').value = r.bpm;
+      $('#ed-offset').value = r.offset.toFixed(3);
+      msgs.push(`BPM ${r.bpm} ${SRC_LABEL[r.src]}${r.src === 'musica' ? ' (confira)' : ''}`);
+    }
+    if (!r.hasClickTrack) {
+      $('#ed-click').checked = true;
+      msgs.push('click criado no andamento da música');
+    }
+  } else {
+    msgs.push('Não achei o BPM. Digite manualmente');
+  }
+  if (r.sections.length) {
+    const manualMk = (draft.markers || []).filter((m) => !m.auto);
+    if (!manualMk.length || manual) {
+      draft.markers = [...manualMk, ...r.sections];
+      renderDraftMarkers();
+      msgs.push(`${r.sections.length} partes marcadas`);
+    }
+  }
+  toast(msgs.join(' · '), 6000);
 }
 
 /* ====================== navegação ====================== */
 function showView(v) {
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
   document.querySelectorAll('.view').forEach((s) => s.classList.toggle('active', s.id === 'view-' + v));
-  if (v === 'palco') renderPalco();
+  if (v === 'palco') { renderPalco(); TV.dirty = true; }
   if (v === 'musicas') renderSongList();
   if (v === 'setlists') renderSetlists();
   if (v === 'ajustes') renderAjustes();
@@ -498,7 +484,143 @@ function renderMarkers() {
   const s = E.song;
   const mk = s ? [...(s.markers || [])].sort((a, b) => a.t - b.t) : [];
   $('#marker-list').innerHTML = mk.map((m) => `<button class="mk" data-t="${m.t}">${esc(m.name)} <small>${fmt(m.t)}</small></button>`).join('');
+  TV.dirty = true;
 }
+
+/* ====================== tela de faixas (ondas + partes) ====================== */
+function secColor(name) {
+  const n = String(name || '').toLowerCase();
+  if (n.startsWith('refr')) return '#d9b56c';
+  if (n.startsWith('intro') || n.startsWith('final') || n.startsWith('fim')) return '#6b6656';
+  if (n.startsWith('ponte')) return '#b07a8c';
+  if (n.startsWith('parte a') || n.startsWith('verso')) return '#8fa040';
+  if (n.startsWith('parte b') || n.startsWith('pré') || n.startsWith('pre')) return '#5f8f78';
+  let h = 0; for (const c of n) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return `hsl(${h},35%,50%)`;
+}
+const TV = {
+  cv: null, st: null, dirty: true, rowH: 30, bandH: 24, rows: [],
+  init() {
+    this.cv = $('#tracks-canvas');
+    this.cv.addEventListener('pointerdown', (e) => this.tap(e));
+    window.addEventListener('resize', () => { this.dirty = true; });
+  },
+  sections() {
+    const s = E.song;
+    const mk = s ? [...(s.markers || [])].sort((a, b) => a.t - b.t) : [];
+    return mk.map((m, i) => ({ name: m.name, a: m.t, b: i + 1 < mk.length ? mk[i + 1].t : E.duration }));
+  },
+  drawStatic() {
+    const s = E.song;
+    const w = this.cv.clientWidth;
+    if (!w) return false;
+    this.rows = s ? s.tracks.map((t) => ({ t })) : [];
+    if (s && s.clickGen && s.bpm) this.rows.push({ gen: true });
+    const h = this.bandH + Math.max(1, this.rows.length) * this.rowH + 2;
+    const dpr = window.devicePixelRatio || 1;
+    this.cv.style.height = h + 'px';
+    this.cv.width = Math.round(w * dpr); this.cv.height = Math.round(h * dpr);
+    this.w = w; this.h = h; this.dpr = dpr;
+    const st = this.st || (this.st = document.createElement('canvas'));
+    st.width = this.cv.width; st.height = this.cv.height;
+    const c = st.getContext('2d');
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.fillStyle = '#0d0c09'; c.fillRect(0, 0, w, h);
+    c.font = '12px -apple-system, Segoe UI, Roboto, sans-serif'; c.textBaseline = 'middle';
+    const D = E.duration || 1;
+    if (!s) {
+      c.fillStyle = '#a8a28c'; c.fillText('Carregue uma música para ver as faixas', 10, h / 2);
+      return true;
+    }
+    // partes
+    const secs = this.sections();
+    if (!secs.length) { c.fillStyle = '#26241c'; c.fillRect(0, 0, w, this.bandH - 2); c.fillStyle = '#a8a28c'; c.fillText('Sem partes marcadas', 8, this.bandH / 2); }
+    for (const sc of secs) {
+      const x0 = sc.a / D * w, x1 = sc.b / D * w;
+      c.fillStyle = secColor(sc.name); c.globalAlpha = 0.85;
+      c.fillRect(x0, 0, Math.max(1, x1 - x0 - 1), this.bandH - 2);
+      c.globalAlpha = 1; c.fillStyle = '#15170a';
+      c.save(); c.beginPath(); c.rect(x0, 0, x1 - x0 - 2, this.bandH); c.clip();
+      c.fillText(sc.name, x0 + 4, this.bandH / 2 - 1); c.restore();
+      c.fillStyle = 'rgba(243,238,226,0.08)'; c.fillRect(x0, this.bandH, 1, h);
+    }
+    // faixas
+    const anySolo = s.tracks.some((t) => t.solo && t.role === 'vs');
+    this.rows.forEach((r, i) => {
+      const y = this.bandH + i * this.rowH, mid = y + this.rowH / 2;
+      c.fillStyle = i % 2 ? '#14130f' : '#1a1914'; c.fillRect(0, y, w, this.rowH);
+      let color, label, off = false;
+      if (r.gen) {
+        color = '#d9b56c'; label = 'Click (gerado)';
+        const beatLen = 60 / s.bpm, off0 = +s.clickOffset || 0;
+        c.fillStyle = color;
+        for (let t = off0, k = 0; t < D; t += beatLen, k++) {
+          const x = t / D * w, acc = k % (s.beats || 4) === 0;
+          c.globalAlpha = acc ? 0.9 : 0.35;
+          c.fillRect(x, mid - (acc ? 9 : 5), 1, acc ? 18 : 10);
+        }
+        c.globalAlpha = 1;
+      } else {
+        const t = r.t;
+        off = t.mute || (anySolo && t.role === 'vs' && !t.solo);
+        color = off ? '#4a473c' : t.role === 'vs' ? '#a9bb55' : '#d9b56c';
+        label = t.name;
+        const pk = E.wave && E.wave[t.id];
+        if (pk) {
+          c.fillStyle = color;
+          const amp = this.rowH / 2 - 3;
+          for (let x = 0; x < w; x++) {
+            const a = Math.floor(x / w * pk.length), b = Math.max(a + 1, Math.floor((x + 1) / w * pk.length));
+            let m = 0; for (let j = a; j < b; j++) if (pk[j] > m) m = pk[j];
+            const hh = Math.max(0.5, Math.sqrt(m) * amp);
+            c.fillRect(x, mid - hh, 1, hh * 2);
+          }
+        }
+      }
+      const tw = c.measureText(label).width + 12;
+      r.labelW = Math.max(tw, 44);
+      c.fillStyle = 'rgba(13,12,9,0.78)'; c.fillRect(0, y + 4, r.labelW, this.rowH - 8);
+      c.fillStyle = off ? '#7a7566' : '#f3eee2';
+      c.fillText((r.t && r.t.mute ? '🔇 ' : '') + label, 6, mid);
+    });
+    return true;
+  },
+  frame() {
+    if (!this.cv || !$('#view-palco').classList.contains('active')) return;
+    if (this.dirty) { if (!this.drawStatic()) return; this.dirty = false; }
+    if (this.cv.clientWidth !== this.w) { this.dirty = true; return; }
+    const c = this.cv.getContext('2d');
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.drawImage(this.st, 0, 0);
+    if (!E.song || !E.duration) return;
+    c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    const D = E.duration;
+    if (E.loop) {
+      c.fillStyle = 'rgba(217,181,108,0.15)';
+      c.fillRect(E.loop.a / D * this.w, 0, (E.loop.b - E.loop.a) / D * this.w, this.h);
+    }
+    const x = Math.max(0, E.pos) / D * this.w;
+    c.fillStyle = '#f3eee2'; c.fillRect(x - 1, 0, 2, this.h);
+  },
+  tap(e) {
+    if (!E.song || !E.duration) return;
+    const r = this.cv.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    const t = Math.max(0, Math.min(E.duration, x / this.w * E.duration));
+    if (y < this.bandH) {
+      const sc = this.sections().find((q) => t >= q.a && t < q.b);
+      if (sc) { E.seek(sc.a); if (E.loop) E.setLoop({ a: sc.a, b: sc.b }); }
+      return;
+    }
+    const row = this.rows[Math.floor((y - this.bandH) / this.rowH)];
+    if (row && row.t && x < row.labelW) {
+      row.t.mute = !row.t.mute;
+      applyGains(); saveSongSoon(E.song); renderMixer(); this.dirty = true;
+      return;
+    }
+    E.seek(t);
+  },
+};
 function currentSection() {
   const s = E.song;
   if (!s) return null;
@@ -699,6 +821,7 @@ $('#mixer').addEventListener('click', (e) => {
   const strip = b.closest('.strip');
   const t = E.song.tracks.find((x) => x.id === strip.dataset.id); if (!t) return;
   if (b.classList.contains('m')) { t.mute = !t.mute; b.classList.toggle('on', t.mute); strip.classList.toggle('muted', t.mute); }
+  TV.dirty = true;
   if (b.classList.contains('s')) { t.solo = !t.solo; b.classList.toggle('on', t.solo); }
   applyGains(); saveSongSoon(E.song);
 });
@@ -706,6 +829,7 @@ $('#mixer').addEventListener('click', (e) => {
 // loop de interface (posição e medidores)
 function uiLoop() {
   requestAnimationFrame(uiLoop);
+  TV.frame();
   if (!$('#view-palco').classList.contains('active')) return;
   if (!seeking) {
     $('#t-pos').textContent = fmt(E.pos);
@@ -823,13 +947,11 @@ $('#ed-files').addEventListener('change', async (e) => {
   e.target.value = '';
   if (!files.length) return;
   let ok = 0;
-  const tempos = [];
   for (let i = 0; i < files.length; i++) {
     loading(true, `Importando ${i + 1} de ${files.length}:\n${files[i].name}`);
     try {
-      const { track, tempo } = await importFile(files[i]);
+      const track = await importFile(files[i]);
       draft.tracks.push(track); draftNewPcm.push(track.id); ok++;
-      if (tempo) tempos.push(tempo);
     } catch (err) {
       console.error(err);
       toast('Não consegui abrir ' + files[i].name, 4000);
@@ -837,28 +959,10 @@ $('#ed-files').addEventListener('change', async (e) => {
   }
   loading(false);
   renderDraftTracks();
-  if (ok) {
-    toast(ok + (ok > 1 ? ' pistas adicionadas' : ' pista adicionada'));
-    const nb = bpmFromName($('#ed-name').value);
-    if (nb) tempos.push({ bpm: nb, src: 'nome', conf: 10 });
-    setTimeout(() => applyDetectedTempo(tempos, false), 1200);
-  }
+  if (ok) await runAnalysis(false);
 });
 
-$('#ed-detect').addEventListener('click', async () => {
-  if (!draft || !draft.tracks.length) return toast('Adicione as pistas primeiro');
-  loading(true, 'Detectando o BPM...');
-  const tempos = [];
-  try {
-    const nb = bpmFromName($('#ed-name').value);
-    if (nb) tempos.push({ bpm: nb, src: 'nome', conf: 10 });
-    for (const t of draft.tracks) {
-      const p = await DB.get('pcm', t.id);
-      if (p) tempos.push(detectTrackTempo(new Int16Array(p.data), p.sr, t.name, t.role));
-    }
-  } finally { loading(false); }
-  applyDetectedTempo(tempos, true);
-});
+$('#ed-detect').addEventListener('click', () => runAnalysis(true));
 
 async function closeEditorDiscard() {
   for (const id of draftNewPcm) await DB.del('pcm', id).catch(() => {});
@@ -889,8 +993,14 @@ $('#ed-save').addEventListener('click', async () => {
   const saved = draft;
   draft = null; draftNewPcm = []; draftRemovedPcm = [];
   toast('Música salva');
-  if (wasLoaded && !E.playing) await loadSong(saved, State.curIndex);
-  else if (wasLoaded) toast('Salva. As mudanças entram quando você recarregar a música.');
+  if (!E.playing) {
+    // abre direto no Palco para ver as faixas
+    const idx = activeList().findIndex((x) => x.id === saved.id);
+    await loadSong(saved, idx);
+    showView('palco');
+    return;
+  }
+  if (wasLoaded) toast('Salva. As mudanças entram quando você recarregar a música.');
   renderSongList();
 });
 $('#ed-delete').addEventListener('click', async () => {
@@ -1084,6 +1194,7 @@ document.addEventListener('pointerdown', function first() {
   } catch (e) {
     toast('Erro ao abrir o banco de dados: ' + e.message, 6000);
   }
+  TV.init();
   renderPalco();
   requestAnimationFrame(uiLoop);
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {

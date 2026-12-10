@@ -69,6 +69,11 @@
       <button id="btn-panic" class="small danger">PARAR TUDO</button>
     </div>
 
+    <div class="panel tracks-panel">
+      <div class="panel-title">Faixas <small class="hint">toque no nome para mutar · toque na faixa para ir até o ponto · toque na parte para pular</small></div>
+      <canvas id="tracks-canvas"></canvas>
+    </div>
+
     <div class="row speed">
       <label>Andamento</label>
       <input type="range" id="speed" min="80" max="120" value="100" step="1" class="grow">
@@ -113,13 +118,13 @@
         <label>Tom<input id="ed-key" type="text" placeholder="G"></label>
         <label>Tempos/compasso<input id="ed-beats" type="number" inputmode="numeric" min="1" max="12" value="4"></label>
       </div>
-      <button id="ed-detect" class="small">🎯 Detectar BPM pelas pistas</button>
+      <button id="ed-detect" class="small">🎯 Analisar de novo (BPM, click e partes)</button>
       <div class="grid3">
         <label>Contagem<select id="ed-count"><option value="0">Sem contagem</option><option value="1">1 compasso</option><option value="2">2 compassos</option></select></label>
         <label>1º tempo em (s)<input id="ed-offset" type="number" inputmode="decimal" step="0.01" value="0"></label>
         <label class="chk tall"><input type="checkbox" id="ed-click"> Gerar click</label>
       </div>
-      <p class="hint">O BPM é detectado sozinho ao adicionar as pistas (pelo nome do arquivo, pela pista de click ou pela música). "Gerar click" cria um click pelo BPM (vai para o fone). Use se a música não tiver pista de click. "1º tempo em" é o segundo em que cai o primeiro tempo da música.</p>
+      <p class="hint">Ao adicionar as pistas, o app analisa a música sozinho: acha o BPM, liga o click no andamento certo (se não houver pista de click) e marca as partes. Confira e ajuste se precisar. "Gerar click" cria um click pelo BPM (vai para o fone). Use se a música não tiver pista de click. "1º tempo em" é o segundo em que cai o primeiro tempo da música.</p>
       <label>Observações<textarea id="ed-notes" rows="2" placeholder="Ex.: entrada só teclado, refrão 2x no final"></textarea></label>
 
       <h3>Pistas</h3>
@@ -215,6 +220,7 @@
 <div id="toast" class="toast hidden"></div>
 <div id="loading" class="loading hidden"><div class="spinner"></div><div id="loading-text">Carregando...</div></div>
 
+<script src="analysis.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
