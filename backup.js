@@ -57,8 +57,21 @@ async function makeBackup(choice, onStep) {
       offset += p.data.byteLength;
     }
   }
+  // backup completo leva também os sets de "Meus pads"
+  const pads = !choice && typeof PadBank !== 'undefined' ? PadBank.sets : [];
+  for (const set of pads) {
+    for (const pid of Object.values(set.keys)) {
+      if (onStep) onStep(`Preparando backup dos pads:\n${set.name}`);
+      const p = await DB.get('pcm', pid);
+      if (!p) continue;
+      blob = new Blob([blob, p.data]);
+      pcm.push({ id: p.id, sr: p.sr, len: p.len, offset, bytes: p.data.byteLength });
+      offset += p.data.byteLength;
+    }
+  }
   const meta = {
     app: 'Meu VS', version: APP_VERSION, created: new Date().toISOString(),
+    pads,
     songs, setlists: setlists.map((sl) => ({ ...sl, songIds: sl.songIds.filter((id) => songIds.has(id)) })), pcm,
   };
   const json = new TextEncoder().encode(JSON.stringify(meta));
@@ -102,7 +115,7 @@ async function restoreBackup(file, onStep) {
   const meta = await readBackupMeta(file);
   const byId = new Map(meta.pcm.map((p) => [p.id, p]));
   let n = 0;
-  const total = meta.pcm.length;
+  const total = meta.pcm.length - (meta.pads || []).reduce((a, s) => a + Object.keys(s.keys).length, 0);
   for (const s of meta.songs) {
     // se a música já existe, remove o áudio antigo que não está no backup
     const old = await DB.get('songs', s.id);
@@ -120,6 +133,17 @@ async function restoreBackup(file, onStep) {
     }
     await DB.put('songs', s);
   }
+  for (const set of meta.pads || []) {
+    if (onStep) onStep(`Restaurando pads:\n${set.name}`);
+    for (const pid of Object.values(set.keys)) {
+      const p = byId.get(pid);
+      if (!p) continue;
+      const data = await file.slice(p.offset, p.offset + p.bytes).arrayBuffer();
+      await DB.put('pcm', { id: p.id, sr: p.sr, len: p.len, data });
+    }
+    await DB.put('pads', set);
+  }
+  if ((meta.pads || []).length && typeof PadBank !== 'undefined') { await PadBank.load(); PadBank.cache.clear(); renderPadSets(); }
   for (const sl of meta.setlists || []) {
     const old = await DB.get('setlists', sl.id);
     if (old) sl.songIds = [...new Set([...old.songIds.filter((id) => !sl.songIds.includes(id)), ...sl.songIds])];

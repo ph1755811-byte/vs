@@ -87,6 +87,10 @@
         <button id="pad-toggle" class="toggle big">Pad: desligado</button>
         <label class="chk"><input type="checkbox" id="pad-follow"> Seguir tom da música</label>
       </div>
+      <div class="row">
+        <select id="pad-set" class="grow"></select>
+        <button id="pad-manage" class="small">Meus pads</button>
+      </div>
       <div id="pad-keys" class="pad-keys"></div>
       <div class="row">
         <label>Volume</label><input type="range" id="pad-vol" min="0" max="100" class="grow">
@@ -272,11 +276,24 @@
     <button id="sheet-cancel">Cancelar</button>
   </div>
 </div>
+<div id="pad-sheet" class="sheet hidden">
+  <div class="sheet-box">
+    <div class="sheet-title"><b>Meus pads</b></div>
+    <div id="padsets-list" class="list"></div>
+    <h3>Adicionar pads</h3>
+    <label>Nome do set<input id="padset-name" type="text" value="Ambiência"></label>
+    <label class="filebtn">Escolher arquivos (um por tom)<input id="padset-files" type="file" multiple accept="audio/*,.wav,.mp3,.m4a,.aif,.aiff"></label>
+    <p class="hint">O tom de cada arquivo é lido pelo nome (ex.: "Pad C#.wav", "F Major Pad.mp3") ou, se não tiver no nome, pelo som. Tons que faltarem são transpostos do mais próximo. Arquivos longos usam só o primeiro minuto, em loop sem emenda. Usar o mesmo nome de set adiciona ou substitui tons nele.</p>
+    <div id="padset-report" class="status"></div>
+    <button id="pad-sheet-close">Fechar</button>
+  </div>
+</div>
 <div id="toast" class="toast hidden"></div>
 <div id="loading" class="loading hidden"><div class="spinner"></div><div id="loading-text">Carregando...</div></div>
 
 <script src="analysis.js"></script>
 <script src="app.js"></script>
+<script src="pads.js"></script>
 <script src="backup.js"></script>
 </body>
 </html>

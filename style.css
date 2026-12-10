@@ -246,3 +246,11 @@ button{touch-action:manipulation;-webkit-user-select:none;user-select:none}
   .transport2 .tbtn{min-height:44px}
   .sheet-grid{grid-template-columns:repeat(4,1fr)}
 }
+
+/* ===== Meus pads ===== */
+.sheet-box{max-height:88dvh;overflow-y:auto}
+.padset .t{display:flex;flex-direction:column;gap:4px}
+.pkeys{display:flex;flex-wrap:wrap;gap:3px}
+.pk{font-size:10px;font-weight:700;padding:2px 4px;border-radius:4px;border:1px dashed var(--line);color:var(--muted)}
+.pk.has{border-style:solid;border-color:var(--ok);color:var(--ok)}
+#padset-report{font-size:13px;margin:6px 0}

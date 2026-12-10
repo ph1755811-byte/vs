@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.6.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -44,12 +44,10 @@ const DB = {
   db: null,
   open() {
     return new Promise((res, rej) => {
-      const r = indexedDB.open('meu-vs', 1);
+      const r = indexedDB.open('meu-vs', 2);
       r.onupgradeneeded = () => {
         const d = r.result;
-        d.createObjectStore('songs', { keyPath: 'id' });
-        d.createObjectStore('setlists', { keyPath: 'id' });
-        d.createObjectStore('pcm', { keyPath: 'id' });
+        for (const n of ['songs', 'setlists', 'pcm', 'pads']) if (!d.objectStoreNames.contains(n)) d.createObjectStore(n, { keyPath: 'id' });
       };
       r.onsuccess = () => { DB.db = r.result; res(); };
       r.onerror = () => rej(r.error);
@@ -75,7 +73,7 @@ const S = Object.assign({
   activeSetlist: '', endMode: 'stop',
   vsVol: 91, foneVol: 91, clickVol: 75,
   vsOut: '1', foneOut: '2', rehearsal: false,
-  padVol: 60, padBright: 45, padFollow: true,
+  padVol: 60, padBright: 45, padFollow: true, padSet: '',
   clickSound: 'seco', fadeSecs: 4, padXfade: 3, countMode: 'auto', confirmSwitch: true, keepAwake: true, sinkId: '',
 }, JSON.parse(localStorage.getItem('meu-vs.settings') || '{}'));
 const saveS = () => localStorage.setItem('meu-vs.settings', JSON.stringify(S));
@@ -246,6 +244,9 @@ const Pad = {
     this.wet = c.createGain(); this.wet.gain.value = 0.9;
     this.verb = c.createConvolver(); this.verb.buffer = makeImpulse(c, 5);
     this.filter.connect(this.dry).connect(this.out);
+    // caminho dos pads gravados (Meus pads): só um filtro de brilho, sem o reverb do sintetizado
+    this.sampleIn = c.createBiquadFilter(); this.sampleIn.type = 'lowpass'; this.sampleIn.Q.value = 0.3;
+    this.sampleIn.connect(this.out);
     this.filter.connect(this.verb).connect(this.wet).connect(this.out);
     this.setVol(); this.setBright();
   },
@@ -255,7 +256,11 @@ const Pad = {
     for (const ch of chans(outCode('vs'))) this.out.connect(E.merger, 0, ch);
   },
   setVol() { if (this.out) this.out.gain.setTargetAtTime(faderGain(S.padVol) * 0.9, E.ctx.currentTime, 0.05); },
-  setBright() { if (this.filter) this.filter.frequency.setTargetAtTime(350 + S.padBright * 32, E.ctx.currentTime, 0.1); },
+  setBright() {
+    if (!this.filter) return;
+    this.filter.frequency.setTargetAtTime(350 + S.padBright * 32, E.ctx.currentTime, 0.1);
+    this.sampleIn.frequency.setTargetAtTime(900 * Math.pow(22, S.padBright / 100), E.ctx.currentTime, 0.1);
+  },
   makeVoice(k) {
     const c = E.ctx;
     const g = c.createGain(); g.gain.value = 0; g.connect(this.filter);
@@ -287,8 +292,14 @@ const Pad = {
     await E.init();
     if (E.ctx.state !== 'running') await E.ctx.resume();
     if (this.on && this.key === k) return;
+    this.key = k; this.on = true;
+    let v = null;
+    if (typeof PadBank !== 'undefined' && PadBank.current()) {
+      try { v = await PadBank.makeVoice(k); } catch (e) { console.warn('pad', e); }
+    }
+    if (!v) v = this.makeVoice(k);
+    if (this.key !== k || !this.on) { this.release(v, 0.05); return; } // trocou de novo enquanto carregava
     const now = E.ctx.currentTime;
-    const v = this.makeVoice(k);
     v.g.gain.setValueAtTime(0, now);
     v.g.gain.linearRampToValueAtTime(1, now + xf);
     if (this.voice) this.release(this.voice, xf);
@@ -1353,6 +1364,7 @@ document.addEventListener('pointerdown', function first() {
     await DB.open();
     State.songs = await DB.all('songs');
     State.setlists = await DB.all('setlists');
+    if (typeof PadBank !== 'undefined') { await PadBank.load(); renderPadSets(); }
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   } catch (e) {
     toast('Erro ao abrir o banco de dados: ' + e.message, 6000);
