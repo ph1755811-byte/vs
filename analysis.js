@@ -40,7 +40,7 @@ function wavePeaks(pcm, n) {
 }
 
 /* ---------- pista de click: mede as batidas (preciso) ---------- */
-function clickTempo(pcm, sr, beats) {
+function clickOnsets(pcm, sr) {
   const hop = 0.002;
   const e = envelope(pcm, sr, hop);
   let mx = 0;
@@ -50,18 +50,61 @@ function clickTempo(pcm, sr, beats) {
   const on = [], amp = [];
   let last = -1e9;
   for (let i = 1; i < e.length; i++) {
-    if (e[i] >= thr && e[i - 1] < thr && (i - last) * hop > 0.12) {
+    if (e[i] >= thr && e[i - 1] < thr && (i - last) * hop > 0.1) {
       let pk = 0;
       for (let j = i; j < Math.min(e.length, i + 15); j++) if (e[j] > pk) pk = e[j];
       on.push(i * hop); amp.push(pk); last = i;
     }
   }
-  if (on.length < 8) return null;
+  return on.length >= 8 ? { on, amp } : null;
+}
+// ajusta t0 para um período fixo; devolve o erro médio (s)
+function fitPhase(on, beatLen, t0) {
+  for (let it = 0; it < 3; it++) {
+    const res = [];
+    for (const o of on) {
+      const k = Math.round((o - t0) / beatLen);
+      const r = o - k * beatLen;
+      if (Math.abs(r - t0) < beatLen * 0.15) res.push(r);
+    }
+    if (!res.length) break;
+    res.sort((x, y) => x - y);
+    t0 = res[res.length >> 1];
+  }
+  let err = 0, n = 0;
+  for (const o of on) {
+    const k = Math.round((o - t0) / beatLen);
+    const r = Math.abs(o - t0 - k * beatLen);
+    if (r < beatLen * 0.15) { err += r; n++; }
+  }
+  return { t0, err: n ? err / n : 1, n };
+}
+// média do volume de cada posição (resto da divisão por m)
+function residueAmps(on, amp, t0, beatLen, m) {
+  const s = new Array(m).fill(0), c = new Array(m).fill(0);
+  for (let i = 0; i < on.length; i++) {
+    const x = (on[i] - t0) / beatLen;
+    const k = Math.round(x);
+    if (Math.abs(x - k) > 0.15) continue; // ignora colcheias (batidas entre os tempos)
+    const r = ((k % m) + m) % m;
+    s[r] += amp[i]; c[r]++;
+  }
+  return s.map((x, i) => (c[i] ? x / c[i] : 0));
+}
+function contrastOf(arr) {
+  const mx = Math.max(...arr);
+  const rest = (arr.reduce((a, b) => a + b, 0) - mx) / Math.max(1, arr.length - 1);
+  return rest > 0 ? mx / rest : 1;
+}
+function clickTempo(pcm, sr) {
+  const o = clickOnsets(pcm, sr);
+  if (!o) return null;
+  const { on, amp } = o;
   const iv = [];
-  for (let i = 1; i < on.length; i++) { const d = on[i] - on[i - 1]; if (d > 0.2 && d < 2) iv.push(d); }
+  for (let i = 1; i < on.length; i++) { const d = on[i] - on[i - 1]; if (d > 0.15 && d < 2) iv.push(d); }
   if (iv.length < 6) return null;
   const med = [...iv].sort((a, b) => a - b)[iv.length >> 1];
-  // período exato: regressão das batidas sobre o número da batida
+  // período exato por regressão
   let sx = 0, sy = 0, sxx = 0, sxy = 0, n = 0;
   for (let i = 0; i < on.length; i++) {
     const k = Math.round((on[i] - on[0]) / med);
@@ -69,26 +112,105 @@ function clickTempo(pcm, sr, beats) {
     sx += k; sy += on[i]; sxx += k * k; sxy += k * on[i]; n++;
   }
   if (n < 6) return null;
-  const beatLen = (n * sxy - sx * sy) / (n * sxx - sx * sx);
-  const t0 = (sy - beatLen * sx) / n;
-  // tempo 1 do compasso: a batida mais forte (acento)
-  const sums = new Array(beats).fill(0), cnt = new Array(beats).fill(0);
-  for (let i = 0; i < on.length; i++) {
-    const k = Math.round((on[i] - t0) / beatLen);
-    const r = ((k % beats) + beats) % beats;
-    sums[r] += amp[i]; cnt[r]++;
+  let beatLen = (n * sxy - sx * sy) / (n * sxx - sx * sx);
+  let t0 = (sy - beatLen * sx) / n;
+  // click com colcheias? (as batidas do meio mais fracas, ou rápido demais)
+  const r4 = residueAmps(on, amp, t0, beatLen, 4);
+  const top = r4.indexOf(Math.max(...r4));
+  const rot = (i) => r4[(top + i) % 4];
+  const sub = rot(2) > 1.12 * Math.max(rot(1), rot(3)) || 60 / beatLen > 165;
+  if (sub) {
+    const r2 = residueAmps(on, amp, t0, beatLen, 2);
+    if (r2[1] > r2[0]) t0 += beatLen;
+    beatLen *= 2;
   }
-  let bestR = 0, bestA = -1, other = 0;
-  for (let r = 0; r < beats; r++) {
-    const a = cnt[r] ? sums[r] / cnt[r] : 0;
-    other += a;
-    if (a > bestA) { bestA = a; bestR = r; }
+  // BPM inteiro (ou ,5) se encaixar tão bem quanto
+  let bpm = 60 / beatLen;
+  let fit = fitPhase(on, beatLen, t0);
+  for (const cand of [Math.round(bpm), Math.round(bpm * 2) / 2]) {
+    if (Math.abs(cand - bpm) > 0.6) continue;
+    const f2 = fitPhase(on, 60 / cand, fit.t0);
+    if (f2.err <= Math.max(fit.err * 1.5, 0.006) && f2.n >= fit.n * 0.9) { bpm = cand; beatLen = 60 / cand; fit = f2; break; }
   }
-  const avgOther = (other - bestA) / Math.max(1, beats - 1);
-  if (bestA < avgOther * 1.08) bestR = 0; // sem acento claro
+  t0 = fit.t0;
+  // compasso: 3 ou 4 pelo acento
+  const c3 = contrastOf(residueAmps(on, amp, t0, beatLen, 3));
+  const c4 = contrastOf(residueAmps(on, amp, t0, beatLen, 4));
+  const beats = c3 > c4 * 1.06 && c3 > 1.08 ? 3 : 4;
+  const rb = residueAmps(on, amp, t0, beatLen, beats);
+  const bestR = contrastOf(rb) > 1.08 ? rb.indexOf(Math.max(...rb)) : 0;
   const barLen = beatLen * beats;
   const down = t0 + bestR * beatLen;
-  return { bpm: 60 / beatLen, offset: ((down % barLen) + barLen) % barLen, src: 'click' };
+  return { bpm, beats, offset: ((down % barLen) + barLen) % barLen, first: on[0], src: 'click' };
+}
+
+/* ---------- tom da música ---------- */
+const KS_MAJ = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+const KS_MIN = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+const KEY_MAJ = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+const KEY_MIN = ['Cm', 'C#m', 'Dm', 'Ebm', 'Em', 'Fm', 'F#m', 'Gm', 'G#m', 'Am', 'Bbm', 'Bm'];
+const NO_KEY_RE = /drum|bateria|batera|perc|kick|bumbo|snare|caixa|hat|prato|cymbal|loop|click|clique|metr|guia|guide|cue|count/i;
+const FFT_N = 4096;
+let _fft = null;
+function fftSetup() {
+  if (_fft) return _fft;
+  const N = FFT_N, win = new Float32Array(N), cos = new Float32Array(N / 2), sin = new Float32Array(N / 2), rev = new Uint32Array(N);
+  for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
+  for (let i = 0; i < N / 2; i++) { cos[i] = Math.cos(2 * Math.PI * i / N); sin[i] = -Math.sin(2 * Math.PI * i / N); }
+  const bits = Math.log2(N);
+  for (let i = 0; i < N; i++) { let r = 0; for (let b = 0; b < bits; b++) r |= ((i >> b) & 1) << (bits - 1 - b); rev[i] = r; }
+  _fft = { win, cos, sin, rev, re: new Float32Array(N), im: new Float32Array(N) };
+  return _fft;
+}
+function fftInPlace(re, im, F) {
+  const N = re.length;
+  for (let i = 0; i < N; i++) { const j = F.rev[i]; if (j > i) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+  for (let size = 2; size <= N; size <<= 1) {
+    const half = size >> 1, step = N / size;
+    for (let i = 0; i < N; i += size) {
+      for (let j = 0, k = 0; j < half; j++, k += step) {
+        const a = i + j, b = a + half;
+        const tr = re[b] * F.cos[k] - im[b] * F.sin[k];
+        const ti = re[b] * F.sin[k] + im[b] * F.cos[k];
+        re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti;
+      }
+    }
+  }
+}
+// soma o "cromagrama" (quanto de cada nota) da pista em acc[12]
+function addChroma(pcm, sr, acc) {
+  const F = fftSetup(), N = FFT_N, hopS = Math.round(sr * 0.5);
+  const kMin = Math.ceil(60 * N / sr), kMax = Math.min(N / 2 - 1, Math.floor(2000 * N / sr));
+  const pc = new Int8Array(N / 2);
+  for (let k = kMin; k <= kMax; k++) pc[k] = ((Math.round(12 * Math.log2(k * sr / N / 440) + 69) % 12) + 12) % 12;
+  const fr = new Float32Array(12);
+  for (let o = 0; o + N < pcm.length; o += hopS) {
+    let energy = 0;
+    for (let i = 0; i < N; i++) { const v = pcm[o + i] / 32768; F.re[i] = v * F.win[i]; F.im[i] = 0; energy += v * v; }
+    if (energy / N < 1e-6) continue; // silêncio
+    fftInPlace(F.re, F.im, F);
+    fr.fill(0);
+    let sum = 0;
+    for (let k = kMin; k <= kMax; k++) { const m = Math.sqrt(F.re[k] * F.re[k] + F.im[k] * F.im[k]); fr[pc[k]] += m; sum += m; }
+    if (sum > 0) for (let i = 0; i < 12; i++) acc[i] += fr[i] / sum;
+  }
+}
+function keyFromChroma(c) {
+  const corr = (x, y) => {
+    const mx = x.reduce((a, b) => a + b, 0) / 12, my = y.reduce((a, b) => a + b, 0) / 12;
+    let n = 0, dx = 0, dy = 0;
+    for (let i = 0; i < 12; i++) { n += (x[i] - mx) * (y[i] - my); dx += (x[i] - mx) ** 2; dy += (y[i] - my) ** 2; }
+    return dx && dy ? n / Math.sqrt(dx * dy) : 0;
+  };
+  if (c.every((v) => v === 0)) return null;
+  let best = { score: -2 };
+  for (let r = 0; r < 12; r++) {
+    const rot = Array.from({ length: 12 }, (_, i) => c[(i + r) % 12]);
+    const ma = corr(rot, KS_MAJ), mi = corr(rot, KS_MIN);
+    if (ma > best.score) best = { score: ma, root: r, minor: false };
+    if (mi > best.score) best = { score: mi, root: r, minor: true };
+  }
+  return { name: best.minor ? KEY_MIN[best.root] : KEY_MAJ[best.root], score: best.score };
 }
 
 /* ---------- música sem click ---------- */
@@ -140,8 +262,8 @@ function bestPhase(g, P) {
   }
   return { phi: bp, score: best };
 }
-// acha o BPM exato e a fase (onde cai o tempo 1) para a música inteira
-function fitGrid(f, est, beats, fixed) {
+// acha o BPM exato, a fase, o compasso (3 ou 4) e onde cai o tempo 1
+function fitGrid(f, est, fixed) {
   const g = smooth3(f);
   const hop = AN_HOP;
   const evalBpm = (bpm) => { const P = 60 / bpm / hop; const r = bestPhase(g, P); return { bpm, P, ...r }; };
@@ -151,7 +273,6 @@ function fitGrid(f, est, beats, fixed) {
       const r = evalBpm(b);
       if (r.score > best.score) best = r;
     }
-    // músicas de estúdio costumam ter BPM inteiro (ou ,5)
     for (const cand of [Math.round(best.bpm), Math.round(best.bpm * 2) / 2]) {
       if (Math.abs(cand - best.bpm) < 0.12) {
         const r = evalBpm(cand);
@@ -159,15 +280,14 @@ function fitGrid(f, est, beats, fixed) {
       }
     }
   }
-  // tempo 1: a fase do compasso com mais ataques
-  let bestJ = 0, bestS = -1;
-  for (let j = 0; j < beats; j++) {
-    const s = combScore(g, best.P * beats, best.phi + j * best.P);
-    if (s > bestS) { bestS = s; bestJ = j; }
-  }
+  const barScores = (m) => Array.from({ length: m }, (_, j) => combScore(g, best.P * m, best.phi + j * best.P));
+  const s3 = barScores(3), s4 = barScores(4);
+  const beats = contrastOf(s3) > contrastOf(s4) * 1.06 ? 3 : 4;
+  const sb = beats === 3 ? s3 : s4;
+  const bestJ = sb.indexOf(Math.max(...sb));
   const barLen = (60 / best.bpm) * beats;
   const down = (best.phi + bestJ * best.P) * hop;
-  return { bpm: best.bpm, offset: ((down % barLen) + barLen) % barLen };
+  return { bpm: best.bpm, beats, offset: ((down % barLen) + barLen) % barLen };
 }
 
 /* ---------- partes da música ---------- */
@@ -205,15 +325,18 @@ function detectSections(envs, bpm, offset, beats, dur) {
   const nov = new Float32Array(nb);
   for (let b = W; b <= nb - W; b++) nov[b] = dist(meanVec(b - W, b), meanVec(b, b + W));
   const cands = [];
+  // só corta em mudanças claras, de preferência a cada 4 compassos
   for (let b = 2; b < nb - 1; b++) {
-    if (nov[b] < 0.045) continue;
     if (nov[b] < nov[b - 1] || nov[b] < nov[b + 1]) continue;
-    cands.push({ b, s: nov[b] * (b % 4 === 0 ? 1 : b % 2 === 0 ? 0.8 : 0.6) });
+    const s = nov[b] * (b % 4 === 0 ? 1 : b % 2 === 0 ? 0.7 : 0.45);
+    if (s < 0.06) continue;
+    cands.push({ b, s });
   }
   cands.sort((x, y) => y.s - x.s);
   const cuts = [];
+  const maxCuts = Math.max(3, Math.min(12, Math.round(nb / 6)));
   for (const c of cands) {
-    if (cuts.length >= 13) break;
+    if (cuts.length >= maxCuts) break;
     if (cuts.every((x) => Math.abs(x - c.b) >= 4) && c.b >= 2 && nb - c.b >= 2) cuts.push(c.b);
   }
   cuts.sort((a, b) => a - b);
@@ -226,7 +349,7 @@ function detectSections(envs, bpm, offset, beats, dur) {
   // agrupa partes parecidas (mesma letra)
   const clusters = [];
   for (const s of segs) {
-    let bestC = -1, bestD = 0.075;
+    let bestC = -1, bestD = 0.1;
     clusters.forEach((c, i) => { const d = dist(s.v, c.v); if (d < bestD) { bestD = d; bestC = i; } });
     if (bestC < 0) { clusters.push({ v: s.v, n: 1, en: s.en, first: segs.indexOf(s) }); s.cl = clusters.length - 1; }
     else { const c = clusters[bestC]; c.n++; c.en = Math.max(c.en, s.en); s.cl = bestC; }

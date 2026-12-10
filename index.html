@@ -28,6 +28,7 @@
 <main>
   <!-- ================= PALCO ================= -->
   <section id="view-palco" class="view active">
+   <div class="palco-main">
     <div class="row stack">
       <select id="palco-setlist"></select>
       <select id="end-mode" title="Ao terminar a música">
@@ -51,7 +52,6 @@
     </div>
 
     <div class="markers">
-      <div id="marker-list" class="marker-list"></div>
       <div class="marker-actions">
         <button id="btn-mark" class="small">+ Marcar seção aqui</button>
         <button id="btn-loop" class="small toggle">🔁 Repetir seção</button>
@@ -73,6 +73,17 @@
       <div class="panel-title">Faixas <small class="hint">toque no nome para mutar · toque na faixa para ir até o ponto · toque na parte para pular</small></div>
       <canvas id="tracks-canvas"></canvas>
     </div>
+   </div>
+   <div class="palco-side">
+    <div class="panel sections-panel">
+      <div class="panel-title">Partes da música</div>
+      <div id="marker-list" class="sec-grid"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">Mixer <small class="hint">deslize para o lado para ver todas as faixas · toque 2× no fader para voltar a 0 dB</small></div>
+      <div class="mixer-row"><div id="masters" class="vrow"></div><div id="mixer" class="vrow"></div></div>
+    </div>
 
     <div class="row speed">
       <label>Andamento</label>
@@ -92,12 +103,7 @@
         <label>Brilho</label><input type="range" id="pad-bright" min="0" max="100" class="grow">
       </div>
     </div>
-
-    <div class="panel">
-      <div class="panel-title">Mixer</div>
-      <div id="masters"></div>
-      <div id="mixer"></div>
-    </div>
+   </div>
   </section>
 
   <!-- ================= MÚSICAS ================= -->
@@ -118,13 +124,17 @@
         <label>Tom<input id="ed-key" type="text" placeholder="G"></label>
         <label>Tempos/compasso<input id="ed-beats" type="number" inputmode="numeric" min="1" max="12" value="4"></label>
       </div>
-      <button id="ed-detect" class="small">🎯 Analisar de novo (BPM, click e partes)</button>
+      <div class="row wrap">
+        <button id="ed-bpm-half" class="small">BPM ÷ 2</button>
+        <button id="ed-bpm-double" class="small">BPM × 2</button>
+        <button id="ed-detect" class="small grow">🎯 Analisar de novo</button>
+      </div>
       <div class="grid3">
         <label>Contagem<select id="ed-count"><option value="0">Sem contagem</option><option value="1">1 compasso</option><option value="2">2 compassos</option></select></label>
         <label>1º tempo em (s)<input id="ed-offset" type="number" inputmode="decimal" step="0.01" value="0"></label>
         <label class="chk tall"><input type="checkbox" id="ed-click"> Gerar click</label>
       </div>
-      <p class="hint">Ao adicionar as pistas, o app analisa a música sozinho: acha o BPM, liga o click no andamento certo (se não houver pista de click) e marca as partes. Confira e ajuste se precisar. "Gerar click" cria um click pelo BPM (vai para o fone). Use se a música não tiver pista de click. "1º tempo em" é o segundo em que cai o primeiro tempo da música.</p>
+      <p class="hint">Ao adicionar as pistas, o app preenche tudo sozinho: BPM, tom, compasso, contagem, 1º tempo, liga o click (se não houver pista de click) e marca as partes. Confira e ajuste se precisar. Se o BPM vier no dobro ou na metade, use ÷ 2 ou × 2. "Gerar click" cria um click pelo BPM (vai para o fone). Use se a música não tiver pista de click. "1º tempo em" é o segundo em que cai o primeiro tempo da música.</p>
       <label>Observações<textarea id="ed-notes" rows="2" placeholder="Ex.: entrada só teclado, refrão 2x no final"></textarea></label>
 
       <h3>Pistas</h3>

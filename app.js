@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.2';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -349,14 +349,15 @@ function niceBpm(b) {
   return Math.abs(b - r) < 0.05 ? r : Math.round(b * 100) / 100;
 }
 // lê as pistas do aparelho, uma de cada vez, e analisa
-async function analyzeSong(tracks, songName, beats, onStep) {
+async function analyzeSong(tracks, songName, onStep) {
   let nameBpm = bpmFromName(songName);
   let clickRes = null, dur = 0;
   const envs = [];
+  const chroma = new Float32Array(12);
   const hasClickTrack = tracks.some((t) => CLICK_RE.test(t.name));
   for (let i = 0; i < tracks.length; i++) {
     const t = tracks[i];
-    if (onStep) onStep(`Analisando ${i + 1} de ${tracks.length}: ${t.name}`);
+    if (onStep) onStep(`Analisando ${i + 1} de ${tracks.length}:\n${t.name}`);
     await yieldUI();
     if (!nameBpm) nameBpm = bpmFromName(t.name);
     const p = await DB.get('pcm', t.id);
@@ -364,46 +365,57 @@ async function analyzeSong(tracks, songName, beats, onStep) {
     const pcm = new Int16Array(p.data);
     dur = Math.max(dur, p.len / p.sr);
     if (CLICK_RE.test(t.name)) {
-      const c = clickTempo(pcm, p.sr, beats);
+      const c = clickTempo(pcm, p.sr);
       if (c) clickRes = c;
       continue;
     }
     envs.push({ name: t.name, role: t.role, e: envelope(pcm, p.sr, AN_HOP) });
+    if (t.role === 'vs' && !NO_KEY_RE.test(t.name)) { await yieldUI(); addChroma(pcm, p.sr, chroma); }
   }
-  if (onStep) onStep('Encontrando o andamento e as partes...');
+  if (onStep) onStep('Encontrando andamento, tom e partes...');
   await yieldUI();
-  // ataques de todas as pistas de PA somados
   const n = envs.reduce((m, x) => Math.max(m, x.e.length), 0);
   const f = new Float32Array(n);
+  let firstMusic = null; // quando a música começa a soar (s)
   for (const x of envs) {
     if (x.role !== 'vs') continue;
     const e = x.e;
     for (let i = 1; i < e.length; i++) { const d = e[i] - e[i - 1]; if (d > 0) f[i] += d; }
+    const i0 = e.findIndex((v) => v > 0.03);
+    if (i0 >= 0 && (firstMusic === null || i0 * AN_HOP < firstMusic)) firstMusic = i0 * AN_HOP;
   }
-  let bpm = null, offset = 0, src = null;
+  let bpm = null, offset = 0, beats = 4, src = null;
   if (clickRes) {
-    bpm = nameBpm || clickRes.bpm; offset = clickRes.offset; src = 'click';
+    bpm = clickRes.bpm; offset = clickRes.offset; beats = clickRes.beats; src = 'click';
+    if (nameBpm && Math.abs(nameBpm - bpm) > 1) { bpm = nameBpm; src = 'nome'; }
   } else if (n) {
     const est = nameBpm || tempoFromOnset(f);
     if (est) {
-      const g = fitGrid(f, est, beats, !!nameBpm);
-      bpm = g.bpm; offset = g.offset; src = nameBpm ? 'nome' : 'musica';
+      const g = fitGrid(f, est, !!nameBpm);
+      bpm = g.bpm; offset = g.offset; beats = g.beats; src = nameBpm ? 'nome' : 'musica';
     }
   }
   if (bpm) bpm = niceBpm(bpm);
+  const key = keyFromChroma(chroma);
+  // contagem: só se a música começa logo de cara e a pista de click não conta antes
+  let countIn = 0;
+  if (bpm && firstMusic !== null) {
+    const barLen = (60 / bpm) * beats;
+    const clickLead = clickRes ? firstMusic - clickRes.first : 0;
+    countIn = firstMusic < barLen * 0.9 && clickLead < barLen * 0.9 ? 1 : 0;
+  }
   const sections = bpm ? detectSections(envs, bpm, offset, beats, dur) : [];
-  return { bpm, offset, src, sections, hasClickTrack };
+  return { bpm, offset, beats, key: key && key.name, countIn, src, sections, hasClickTrack };
 }
 
 const SRC_LABEL = { nome: 'pelo nome do arquivo', click: 'pela pista de click', musica: 'pela música' };
 // aplica o resultado no editor
 async function runAnalysis(manual) {
   if (!draft || !draft.tracks.length) { if (manual) toast('Adicione as pistas primeiro'); return; }
-  const beats = Math.max(1, Math.min(12, +$('#ed-beats').value || 4));
   loading(true, 'Analisando a música...');
   let r;
   try {
-    r = await analyzeSong(draft.tracks, $('#ed-name').value, beats, (msg) => loading(true, msg));
+    r = await analyzeSong(draft.tracks, $('#ed-name').value, (msg) => loading(true, msg));
   } catch (e) {
     console.error(e); loading(false); toast('Não consegui analisar: ' + e.message, 5000); return;
   }
@@ -416,25 +428,33 @@ async function runAnalysis(manual) {
     } else {
       $('#ed-bpm').value = r.bpm;
       $('#ed-offset').value = r.offset.toFixed(3);
-      msgs.push(`BPM ${r.bpm} ${SRC_LABEL[r.src]}${r.src === 'musica' ? ' (confira)' : ''}`);
+      $('#ed-beats').value = r.beats;
+      $('#ed-count').value = String(r.countIn);
+      msgs.push(`${r.bpm} BPM em ${r.beats}/4 ${SRC_LABEL[r.src]}`);
     }
-    if (!r.hasClickTrack) {
-      $('#ed-click').checked = true;
-      msgs.push('click criado no andamento da música');
-    }
+    $('#ed-click').checked = !r.hasClickTrack;
+    if (!r.hasClickTrack) msgs.push('click criado');
   } else {
     msgs.push('Não achei o BPM. Digite manualmente');
+  }
+  if (r.key && (manual || !$('#ed-key').value.trim())) {
+    $('#ed-key').value = r.key;
+    msgs.push('tom ' + r.key);
   }
   if (r.sections.length) {
     const manualMk = (draft.markers || []).filter((m) => !m.auto);
     if (!manualMk.length || manual) {
       draft.markers = [...manualMk, ...r.sections];
       renderDraftMarkers();
-      msgs.push(`${r.sections.length} partes marcadas`);
+      msgs.push(`${r.sections.length} partes`);
     }
   }
-  toast(msgs.join(' · '), 6000);
+  toast(msgs.join(' · ') + (r.bpm ? '. Confira!' : ''), 7000);
 }
+
+// metade / dobro do BPM (quando o click tem colcheias ou a música foi lida no dobro)
+$('#ed-bpm-half').addEventListener('click', () => { const v = +$('#ed-bpm').value; if (v) $('#ed-bpm').value = niceBpm(v / 2); });
+$('#ed-bpm-double').addEventListener('click', () => { const v = +$('#ed-bpm').value; if (v) $('#ed-bpm').value = niceBpm(v * 2); });
 
 /* ====================== navegação ====================== */
 function showView(v) {
@@ -483,7 +503,10 @@ function renderPalco() {
 function renderMarkers() {
   const s = E.song;
   const mk = s ? [...(s.markers || [])].sort((a, b) => a.t - b.t) : [];
-  $('#marker-list').innerHTML = mk.map((m) => `<button class="mk" data-t="${m.t}">${esc(m.name)} <small>${fmt(m.t)}</small></button>`).join('');
+  $('#marker-list').innerHTML = mk.length
+    ? mk.map((m) => `<button class="mk" data-t="${m.t}" style="--c:${secColor(m.name)}"><b>${esc(m.name)}</b><small>${fmt(m.t)}</small></button>`).join('')
+    : '<p class="hint">Sem partes marcadas. Elas aparecem sozinhas ao importar, ou use "+ Marcar seção aqui".</p>';
+  uiLoop.lastSec = null;
   TV.dirty = true;
 }
 
@@ -551,7 +574,7 @@ const TV = {
       c.fillStyle = i % 2 ? '#14130f' : '#1a1914'; c.fillRect(0, y, w, this.rowH);
       let color, label, off = false;
       if (r.gen) {
-        color = '#d9b56c'; label = 'Click (gerado)';
+        color = '#f08a24'; label = 'Click (gerado)';
         const beatLen = 60 / s.bpm, off0 = +s.clickOffset || 0;
         c.fillStyle = color;
         for (let t = off0, k = 0; t < D; t += beatLen, k++) {
@@ -563,7 +586,7 @@ const TV = {
       } else {
         const t = r.t;
         off = t.mute || (anySolo && t.role === 'vs' && !t.solo);
-        color = off ? '#4a473c' : t.role === 'vs' ? '#a9bb55' : '#d9b56c';
+        color = off ? '#4a473c' : trackColor(t, i);
         label = t.name;
         const pk = E.wave && E.wave[t.id];
         if (pk) {
@@ -647,23 +670,32 @@ function renderPad() {
   $('#pad-keys').innerHTML = KEYS.map((k, i) => `<button data-k="${i}" class="${Pad.on && Pad.key === i ? 'cur' : ''}">${k}</button>`).join('');
 }
 
-function stripHtml(id, name, role, vol, extra = '') {
-  return `<div class="strip" data-id="${id}">
-    <div class="strip-top"><span class="tname">${esc(name)}</span><span class="role ${role}">${role === 'vs' ? 'PA' : role === 'fone' ? 'FONE' : 'MASTER'}</span><span class="db">${faderDb(vol)} dB</span></div>
-    <div class="strip-ctl">${extra}<input type="range" class="fader" min="0" max="100" value="${vol}"></div>
-    <div class="vu"><i></i></div></div>`;
+// cor de cada faixa (a mesma no mixer e na tela de faixas)
+const TRACK_COLORS = ['#e05d5d', '#d16fa0', '#c25bd6', '#8e7cf0', '#5c8df0', '#3fb6c9', '#4fbf8a', '#8fa040', '#c9c24a', '#e8a33a'];
+function trackColor(t, i) {
+  if (t.role === 'fone') return /click|clique|metr/i.test(t.name) ? '#f08a24' : '#e8b04a';
+  return TRACK_COLORS[i % TRACK_COLORS.length];
+}
+// canal em pé, como numa mesa de som
+function stripHtml(id, name, color, vol, buttons = '', cls = '') {
+  return `<div class="strip vstrip ${cls}" data-id="${id}" style="--c:${color}">
+    <div class="vcolor"></div>
+    <div class="vname" title="${esc(name)}">${esc(name)}</div>
+    <div class="db">${faderDb(vol)}</div>
+    <div class="vbody"><input type="range" class="fader vfader" min="0" max="100" value="${vol}"><div class="vu vvu"><i></i></div></div>
+    <div class="vbtns">${buttons}</div></div>`;
 }
 function renderMixer() {
   $('#masters').innerHTML =
-    stripHtml('_vs', 'VS (vai para a mesa)', 'master', S.vsVol) +
-    stripHtml('_fone', 'Fone (click + guia)', 'master', S.foneVol) +
-    stripHtml('_click', 'Click gerado / contagem', 'fone', S.clickVol);
+    stripHtml('_vs', 'VS (PA)', '#f3eee2', S.vsVol, '<span class="vtag">MASTER</span>', 'master') +
+    stripHtml('_fone', 'Fone', '#f3eee2', S.foneVol, '<span class="vtag">MASTER</span>', 'master') +
+    stripHtml('_click', 'Click gerado', '#f08a24', S.clickVol, '<span class="vtag">FONE</span>', 'master');
   const s = E.song;
   $('#mixer').innerHTML = s && s.tracks.length
-    ? s.tracks.map((t) => stripHtml(t.id, t.name, t.role, t.vol,
-      `<button class="m ${t.mute ? 'on' : ''}">M</button>${t.role === 'vs' ? `<button class="s ${t.solo ? 'on' : ''}">S</button>` : ''}`)).join('')
-    : '<p class="hint">Carregue uma música para ver as pistas.</p>';
-  if (s) s.tracks.forEach((t) => { if (t.mute) $(`#mixer .strip[data-id="${t.id}"]`).classList.add('muted'); });
+    ? s.tracks.map((t, i) => stripHtml(t.id, t.name, trackColor(t, i), t.vol,
+      `<button class="m ${t.mute ? 'on' : ''}">M</button><button class="s ${t.solo ? 'on' : ''}" ${t.role === 'vs' ? '' : 'disabled'}>S</button>`,
+      t.mute ? 'muted' : '')).join('')
+    : '<p class="hint vempty">Carregue uma música para ver as faixas.</p>';
 }
 
 let saveTimer;
@@ -809,7 +841,7 @@ mixerRoot.addEventListener('input', (e) => {
   if (!e.target.classList.contains('fader')) return;
   const strip = e.target.closest('.strip');
   const val = +e.target.value;
-  strip.querySelector('.db').textContent = faderDb(val) + ' dB';
+  strip.querySelector('.db').textContent = faderDb(val);
   onFader(strip.dataset.id, val);
 });
 mixerRoot.addEventListener('dblclick', (e) => {
@@ -839,10 +871,13 @@ function uiLoop() {
   pb.textContent = E.playing ? '⏸' : '▶';
   pb.classList.toggle('playing', E.playing);
   const sec = currentSection();
-  document.querySelectorAll('#marker-list .mk').forEach((b) => b.classList.toggle('cur', !!sec && +b.dataset.t === sec.a && sec.name !== 'Início'));
+  if (sec && sec.a !== uiLoop.lastSec) {
+    uiLoop.lastSec = sec.a;
+    document.querySelectorAll('#marker-list .mk').forEach((b) => b.classList.toggle('cur', +b.dataset.t === sec.a && sec.name !== 'Início'));
+  }
   const vu = (id, v) => {
     const el = document.querySelector(`.strip[data-id="${id}"] .vu i`);
-    if (el) el.style.width = (100 - Math.min(100, Math.sqrt(v || 0) * 100)) + '%';
+    if (el) el.style.height = (100 - Math.min(100, Math.sqrt(v || 0) * 100)) + '%';
   };
   if (E.song) for (const t of E.song.tracks) vu(t.id, (E.peaks || {})[t.id]);
   vu('_click', E.clickPeak);
@@ -860,11 +895,27 @@ function renderSongList() {
   $('#song-editor').classList.add('hidden');
   const songs = [...State.songs].sort((a, b) => a.name.localeCompare(b.name));
   $('#song-list').innerHTML = songs.length
-    ? songs.map((s) => `<div class="item"><div class="t"><b>${esc(s.name)}</b><small>${[s.bpm ? s.bpm + ' BPM' : '', s.key ? 'Tom ' + esc(s.key) : '', s.tracks.length + ' pistas'].filter(Boolean).join(' · ')}</small></div><button data-edit="${s.id}">Editar</button></div>`).join('')
+    ? songs.map((s) => `<div class="item"><div class="t open-song" data-open="${s.id}"><b>${esc(s.name)}</b><small>${[s.bpm ? s.bpm + ' BPM' : '', s.key ? 'Tom ' + esc(s.key) : '', s.tracks.length + ' pistas'].filter(Boolean).join(' · ')}</small></div><button data-edit="${s.id}">Editar</button></div>`).join('')
     : '<div class="empty">Nenhuma música ainda.<br>Toque em "+ Nova música" e adicione as pistas.</div>';
 }
-$('#song-list').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-edit]'); if (b) openSongEditor(songById(b.dataset.edit));
+$('#song-list').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-edit]');
+  if (b) { openSongEditor(songById(b.dataset.edit)); return; }
+  const o = e.target.closest('[data-open]');
+  if (!o) return;
+  const song = songById(o.dataset.open);
+  if (E.playing && !(E.song && E.song.id === song.id)) {
+    if (o.dataset.confirm !== '1' || Date.now() > confirmSwitchUntil) {
+      document.querySelectorAll('[data-open]').forEach((x) => (x.dataset.confirm = ''));
+      o.dataset.confirm = '1'; confirmSwitchUntil = Date.now() + 2000;
+      toast('Tem música tocando. Toque de novo para trocar');
+      return;
+    }
+    E.stop();
+  }
+  confirmSwitchUntil = 0;
+  if (!(E.song && E.song.id === song.id)) await loadSong(song, activeList().findIndex((x) => x.id === song.id));
+  showView('palco');
 });
 $('#btn-new-song').addEventListener('click', () => openSongEditor(null));
 
