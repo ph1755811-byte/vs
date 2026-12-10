@@ -215,6 +215,17 @@
     </div>
 
     <div class="panel">
+      <div class="panel-title">Backup das músicas</div>
+      <p class="hint">Salve um backup antes de apagar ou reinstalar o app, ou para passar as músicas para outro aparelho. No iPhone, escolha "Salvar em Arquivos" ou o Google Drive.</p>
+      <select id="bk-choice"></select>
+      <div id="bk-info" class="status" style="margin-top:6px"></div>
+      <div class="row wrap">
+        <button id="bk-save" class="primary">💾 Salvar backup</button>
+        <label class="filebtn" style="margin:0">📂 Restaurar backup<input id="bk-restore" type="file"></label>
+      </div>
+    </div>
+
+    <div class="panel">
       <div class="panel-title">Armazenamento</div>
       <div id="storage-status" class="status"></div>
     </div>
@@ -232,5 +243,6 @@
 
 <script src="analysis.js"></script>
 <script src="app.js"></script>
+<script src="backup.js"></script>
 </body>
 </html>

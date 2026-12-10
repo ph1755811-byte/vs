@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.3.3';
+const APP_VERSION = '1.4.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -1192,6 +1192,7 @@ async function renderAjustes() {
       `${State.songs.length} músicas · ${State.setlists.length} setlists<br>` +
       (persisted ? '<span class="okc">Armazenamento protegido contra limpeza automática</span>' : '<span class="warnc">Armazenamento não protegido.</span> Instale o app na Tela de Início para o iPhone não apagar as músicas.');
   } catch (e) { ss.textContent = ''; }
+  if (typeof renderBackup === 'function') renderBackup();
 }
 $('#btn-audio-on').addEventListener('click', async () => { await E.init(); await E.ctx.resume(); renderAjustes(); });
 $('#out-vs').addEventListener('change', (e) => { S.vsOut = e.target.value; saveS(); applyRouting(); });
