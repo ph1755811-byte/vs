@@ -1,0 +1,191 @@
+'use strict';
+// Meu VS — faixas no editor da música: ver as ondas e anotar/renomear as partes do seu jeito.
+// (só visualização e anotação; não muda a criação automática das partes)
+
+const EV = {
+  cv: null, st: null, peaks: {}, dur: 0, cursor: null, bandH: 26, rowH: 26, rows: [], loading: false, w: 0, h: 0, dpr: 1,
+  sheetMode: null, sheetIndex: -1, sheetTime: 0,
+
+  init() {
+    this.cv = $('#ed-canvas');
+    this.cv.addEventListener('pointerdown', (e) => this.tap(e));
+    window.addEventListener('resize', () => { if (draft) this.draw(); });
+  },
+  // lê as pistas e calcula o desenho das ondas (uma vez por pista)
+  async load() {
+    if (!draft) return;
+    this.loading = true; this.draw();
+    let dur = 0;
+    for (const t of draft.tracks) {
+      if (this.peaks[t.id]) { dur = Math.max(dur, this.peaks[t.id].dur); continue; }
+      const p = await DB.get('pcm', t.id);
+      if (!p) continue;
+      this.peaks[t.id] = { pk: wavePeaks(new Int16Array(p.data), 1400), dur: p.len / p.sr };
+      dur = Math.max(dur, p.len / p.sr);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    this.dur = dur || 0;
+    this.loading = false;
+    this.draw();
+  },
+  sections() {
+    const mk = [...(draft.markers || [])].sort((a, b) => a.t - b.t);
+    return mk.map((m, i) => ({ i, name: m.name, a: m.t, b: i + 1 < mk.length ? mk[i + 1].t : this.dur }));
+  },
+  draw() {
+    if (!this.cv || !draft) return;
+    const w = this.cv.clientWidth; if (!w) return;
+    this.rows = draft.tracks.map((t) => t);
+    const h = this.bandH + Math.max(1, this.rows.length) * this.rowH + 2;
+    const dpr = window.devicePixelRatio || 1;
+    this.cv.style.height = h + 'px';
+    this.cv.width = Math.round(w * dpr); this.cv.height = Math.round(h * dpr);
+    this.w = w; this.h = h; this.dpr = dpr;
+    const c = this.cv.getContext('2d');
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.fillStyle = '#0d0c09'; c.fillRect(0, 0, w, h);
+    c.font = '12px -apple-system, Segoe UI, Roboto, sans-serif'; c.textBaseline = 'middle';
+    if (!draft.tracks.length) { c.fillStyle = '#a8a28c'; c.fillText('Adicione as pistas para ver as faixas', 10, h / 2); return; }
+    if (this.loading || !this.dur) { c.fillStyle = '#a8a28c'; c.fillText('Carregando as faixas...', 10, h / 2); return; }
+    const D = this.dur;
+    // linhas de compasso
+    const bpm = +$('#ed-bpm').value || +draft.bpm, beats = +$('#ed-beats').value || 4, off = +$('#ed-offset').value || 0;
+    if (bpm > 0) {
+      const bar = 60 / bpm * beats;
+      if (w / (D / bar) > 3) {
+        c.fillStyle = 'rgba(243,238,226,0.06)';
+        for (let t = off; t < D; t += bar) c.fillRect(Math.round(t / D * w), this.bandH, 1, h);
+      }
+    }
+    // partes
+    const secs = this.sections();
+    if (!secs.length) { c.fillStyle = '#26241c'; c.fillRect(0, 0, w, this.bandH - 2); c.fillStyle = '#a8a28c'; c.fillText('Sem partes · toque nas faixas para marcar', 8, this.bandH / 2); }
+    for (const sc of secs) {
+      const x0 = sc.a / D * w, x1 = sc.b / D * w;
+      c.fillStyle = secColor(sc.name); c.globalAlpha = 0.9;
+      c.fillRect(x0, 0, Math.max(1, x1 - x0 - 1), this.bandH - 2);
+      c.globalAlpha = 1; c.fillStyle = '#15170a';
+      c.save(); c.beginPath(); c.rect(x0, 0, x1 - x0 - 2, this.bandH); c.clip();
+      c.font = 'bold 11px -apple-system, Segoe UI, Roboto, sans-serif';
+      c.fillText(sc.name, x0 + 4, this.bandH / 2 - 1); c.restore();
+      c.fillStyle = 'rgba(243,238,226,0.18)'; c.fillRect(x0, this.bandH, 1, h);
+    }
+    // faixas
+    c.font = '12px -apple-system, Segoe UI, Roboto, sans-serif';
+    this.rows.forEach((t, i) => {
+      const y = this.bandH + i * this.rowH, mid = y + this.rowH / 2;
+      c.fillStyle = i % 2 ? '#14130f' : '#1a1914'; c.fillRect(0, y, w, this.rowH);
+      const color = trackColor(t), p = this.peaks[t.id];
+      if (p) {
+        c.fillStyle = color;
+        const amp = this.rowH / 2 - 3, pk = p.pk, scale = p.dur / D;
+        for (let x = 0; x < w * scale; x++) {
+          const a = Math.floor(x / (w * scale) * pk.length), b = Math.max(a + 1, Math.floor((x + 1) / (w * scale) * pk.length));
+          let m = 0; for (let j = a; j < b; j++) if (pk[j] > m) m = pk[j];
+          const hh = Math.max(0.5, Math.sqrt(m) * amp);
+          c.fillRect(x, mid - hh, 1, hh * 2);
+        }
+      }
+      const tw = c.measureText(t.name).width + 12;
+      c.fillStyle = 'rgba(13,12,9,0.78)'; c.fillRect(0, y + 4, tw, this.rowH - 8);
+      c.fillStyle = '#f3eee2'; c.fillText(t.name, 6, mid);
+    });
+    this.st = c.getImageData(0, 0, this.cv.width, this.cv.height);
+    this.overlay();
+  },
+  // cursor escolhido e posição tocando (desenhados por cima, sem redesenhar as ondas)
+  overlay() {
+    if (!this.st || !this.dur) return;
+    const c = this.cv.getContext('2d');
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.putImageData(this.st, 0, 0);
+    c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    if (this.cursor !== null) {
+      const x = this.cursor / this.dur * this.w;
+      c.fillStyle = '#e0a83e'; c.fillRect(x - 1, 0, 2, this.h);
+    }
+    if (E.song && draft && E.song.id === draft.id && (E.playing || E.pos > 0)) {
+      const x = Math.max(0, E.pos) / this.dur * this.w;
+      c.fillStyle = '#f3eee2'; c.fillRect(x - 1, 0, 2, this.h);
+    }
+  },
+  snap(t) {
+    // encaixa no começo do compasso mais próximo, se a música tiver BPM
+    const bpm = +$('#ed-bpm').value || +draft.bpm, beats = +$('#ed-beats').value || 4, off = +$('#ed-offset').value || 0;
+    if (!(bpm > 0)) return Math.round(t * 100) / 100;
+    const bar = 60 / bpm * beats;
+    const n = Math.round((t - off) / bar);
+    return Math.max(0, Math.round((off + n * bar) * 100) / 100);
+  },
+  tap(e) {
+    if (!draft || !this.dur) return;
+    const r = this.cv.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    const t = Math.max(0, Math.min(this.dur, x / this.w * this.dur));
+    if (y < this.bandH) {
+      const sc = this.sections().find((q) => t >= q.a && t < q.b);
+      if (sc) this.openSheet('rename', sc.i, sc.a);
+      return;
+    }
+    this.cursor = this.snap(t);
+    $('#ed-cursor').textContent = 'Ponto escolhido: ' + fmt(this.cursor);
+    this.overlay();
+    this.openSheet('add', -1, this.cursor);
+  },
+  openSheet(mode, i, t) {
+    this.sheetMode = mode; this.sheetIndex = i; this.sheetTime = t;
+    $('#ed-sheet-title').innerHTML = mode === 'rename'
+      ? `Renomear a parte em <b>${fmt(t)}</b>`
+      : `Marcar uma parte em <b>${fmt(t)}</b>`;
+    $('#ed-sheet-del').classList.toggle('hidden', mode !== 'rename');
+    $('#ed-sheet').classList.remove('hidden');
+  },
+  closeSheet() { $('#ed-sheet').classList.add('hidden'); },
+};
+
+// janela com os 7 nomes
+$('#ed-sheet-grid').innerHTML = PART_NAMES.map((n) => `<button data-part="${n}" style="--c:${secColor(n)}">${n}</button>`).join('');
+$('#ed-sheet').addEventListener('click', (e) => {
+  if (e.target.id === 'ed-sheet') { EV.closeSheet(); return; }
+  const b = e.target.closest('[data-part]');
+  if (!b || !draft) return;
+  const name = b.dataset.part;
+  draft.markers = [...(draft.markers || [])].sort((a, c) => a.t - c.t);
+  if (EV.sheetMode === 'rename' && draft.markers[EV.sheetIndex]) {
+    draft.markers[EV.sheetIndex].name = name;
+    draft.markers[EV.sheetIndex].auto = false;
+  } else {
+    draft.markers = draft.markers.filter((m) => Math.abs(m.t - EV.sheetTime) > 0.3);
+    draft.markers.push({ name, t: EV.sheetTime, auto: false });
+  }
+  EV.closeSheet();
+  renderDraftMarkers();
+  toast(`${name} em ${fmt(EV.sheetTime)}`);
+});
+$('#ed-sheet-del').addEventListener('click', () => {
+  if (!draft) return;
+  draft.markers = [...(draft.markers || [])].sort((a, c) => a.t - c.t);
+  draft.markers.splice(EV.sheetIndex, 1);
+  EV.closeSheet(); renderDraftMarkers(); toast('Parte excluída');
+});
+$('#ed-sheet-cancel').addEventListener('click', () => EV.closeSheet());
+
+// ouvir a música a partir do ponto escolhido (para conferir onde cada parte começa)
+$('#ed-play').addEventListener('click', async () => {
+  if (!draft || !draft.tracks.length) return toast('Adicione as pistas primeiro');
+  if (E.playing && E.song && E.song.id === draft.id) { E.pause(); return; }
+  if (E.playing) return toast('Pare a música do Palco primeiro');
+  if (!E.song || E.song.id !== draft.id) await E.load(draft);
+  E.seek(EV.cursor !== null ? EV.cursor : 0);
+  E.play();
+});
+function edPlayLoop() {
+  requestAnimationFrame(edPlayLoop);
+  if (!draft || $('#song-editor').classList.contains('hidden')) return;
+  const mine = E.song && E.song.id === draft.id;
+  const label = mine && E.playing ? '⏸ Pausar' : '▶ Ouvir daqui';
+  if ($('#ed-play').textContent !== label) $('#ed-play').textContent = label;
+  if (mine && E.playing) EV.overlay();
+}
+EV.init();
+requestAnimationFrame(edPlayLoop);

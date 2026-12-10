@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.9.0';
+const APP_VERSION = '1.9.1';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -1146,6 +1146,7 @@ function openSongEditor(song) {
   $('#ed-notes').value = draft.notes || '';
   $('#ed-delete').classList.toggle('hidden', !song);
   renderDraftTracks(); renderDraftMarkers();
+  if (typeof EV !== 'undefined') { EV.cursor = null; $('#ed-cursor').textContent = 'Toque nas faixas para marcar uma parte · toque numa parte (em cima) para renomear'; EV.load(); }
   window.scrollTo(0, 0);
 }
 function renderDraftTracks() {
@@ -1163,6 +1164,7 @@ function renderDraftMarkers() {
   $('#ed-markers').innerHTML = mk.length
     ? mk.map((m, i) => `<div class="item" data-i="${i}"><input type="text" class="grow mk-name" value="${esc(m.name)}"><input type="text" class="w80 mk-time" value="${fmt(m.t)}${(m.t % 1) ? '.' + String(Math.round((m.t % 1) * 100)).padStart(2, '0') : ''}"><button class="mk-del danger">✕</button></div>`).join('')
     : '<p class="hint">Nenhuma seção. Você também pode marcar durante a música, no Palco.</p>';
+  if (typeof EV !== 'undefined') EV.draw();
 }
 $('#ed-tracks').addEventListener('input', (e) => {
   const it = e.target.closest('.item'); if (!it) return;
@@ -1179,6 +1181,7 @@ $('#ed-tracks').addEventListener('click', (e) => {
   if (e.target.classList.contains('tr-del')) {
     if (!confirm('Remover a pista "' + draft.tracks[i].name + '"?')) return;
     draftRemovedPcm.push(draft.tracks[i].id); draft.tracks.splice(i, 1); renderDraftTracks();
+    if (typeof EV !== 'undefined') EV.load();
   }
   if (e.target.classList.contains('tr-up') && i > 0) {
     [draft.tracks[i - 1], draft.tracks[i]] = [draft.tracks[i], draft.tracks[i - 1]]; renderDraftTracks();
@@ -1220,12 +1223,22 @@ $('#ed-files').addEventListener('change', async (e) => {
   }
   loading(false);
   renderDraftTracks();
+  if (typeof EV !== 'undefined') EV.load();
   if (ok) await runAnalysis(false);
 });
 
 $('#ed-detect').addEventListener('click', () => runAnalysis(true));
 
+function releaseDraftPlayback(unload) {
+  if (draft && E.song && E.song.id === draft.id) {
+    if (E.playing) E.stop();
+    if (unload) { E.song = null; E.duration = 0; E.send({ type: 'load', tracks: [], duration: 0 }); }
+  }
+}
 async function closeEditorDiscard() {
+  const wasLoaded = draft && E.song && E.song.id === draft.id;
+  releaseDraftPlayback(true);
+  if (wasLoaded && songById(draft.id)) loadSong(songById(draft.id), State.curIndex); // volta a versão salva
   for (const id of draftNewPcm) await DB.del('pcm', id).catch(() => {});
   draft = null; draftNewPcm = []; draftRemovedPcm = [];
   renderSongList();
@@ -1234,6 +1247,7 @@ $('#ed-cancel').addEventListener('click', closeEditorDiscard);
 $('#ed-save').addEventListener('click', async () => {
   const name = $('#ed-name').value.trim();
   if (!name) return toast('Dê um nome para a música');
+  releaseDraftPlayback(false);
   Object.assign(draft, {
     name,
     bpm: +$('#ed-bpm').value || '',
@@ -1561,3 +1575,6 @@ document.addEventListener('pointerdown', function first() {
     });
   }
 })();
+
+// grade de compassos do editor acompanha BPM, compasso e 1º tempo
+['#ed-bpm', '#ed-beats', '#ed-offset'].forEach((id) => $(id).addEventListener('change', () => { if (typeof EV !== 'undefined') EV.draw(); }));

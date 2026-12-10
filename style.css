@@ -316,3 +316,7 @@ button{touch-action:manipulation;-webkit-user-select:none;user-select:none}
 .metro-tap small{font-size:11px;font-weight:500;color:var(--muted)}
 .metro-tap.hit{background:var(--warn);color:#2a1a00}
 .metro label>input[type=range]{display:block;width:100%;margin-top:2px}
+
+/* ===== faixas no editor ===== */
+.ed-view{margin:6px 0 8px}
+#ed-canvas{width:100%;display:block;border-radius:8px;background:#0d0c09;touch-action:manipulation}

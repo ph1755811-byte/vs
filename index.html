@@ -137,7 +137,11 @@
       <label class="filebtn">+ Adicionar pistas<input id="ed-files" type="file" accept="audio/*,.wav,.mp3,.m4a,.aif,.aiff" multiple></label>
       <div id="ed-tracks" class="list"></div>
 
-      <h3>Seções (marcadores)</h3>
+      <h3>Partes da música</h3>
+      <div class="ed-view">
+        <canvas id="ed-canvas"></canvas>
+        <div class="row"><button id="ed-play" class="small">▶ Ouvir daqui</button><span id="ed-cursor" class="hint grow"></span></div>
+      </div>
       <div id="ed-markers" class="list"></div>
       <div class="row">
         <input id="ed-mk-name" type="text" placeholder="Nome (ex.: Refrão)" class="grow">
@@ -321,6 +325,14 @@
     <button id="pad-sheet-close">Fechar</button>
   </div>
 </div>
+<div id="ed-sheet" class="sheet hidden">
+  <div class="sheet-box">
+    <div id="ed-sheet-title" class="sheet-title"></div>
+    <div id="ed-sheet-grid" class="sheet-grid"></div>
+    <button id="ed-sheet-del" class="danger hidden" style="width:100%;margin-bottom:8px">Excluir esta parte</button>
+    <button id="ed-sheet-cancel">Cancelar</button>
+  </div>
+</div>
 <div id="toast" class="toast hidden"></div>
 <div id="loading" class="loading hidden"><div class="spinner"></div><div id="loading-text">Carregando...</div></div>
 
@@ -328,6 +340,7 @@
 <script src="app.js"></script>
 <script src="pads.js"></script>
 <script src="metro.js"></script>
+<script src="editview.js"></script>
 <script src="backup.js"></script>
 </body>
 </html>
