@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.7.2';
+const APP_VERSION = '2.7.3';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -1228,7 +1228,7 @@ const dbToPos = (db) => ((db + 60) / 0.66); // 0..100 no fader
 // canal no estilo Ableton: nome colorido em cima, knob (volume no fone), dB, medidor + fader de bolinha, M/S e saída
 function stripHtml(id, name, color, vol, buttons = '', cls = '', o = {}) {
   const knob = o.knob === null ? '<div class="knob none"></div>'
-    : `<div class="knob ${o.knobOff ? 'off' : ''} ${S.rehearsal ? 'pan' : ''}" data-k="${o.knob}" style="--a:${(o.knob - 50) * 2.7}deg" title="${o.knobTitle || (o.knobOff ? 'Volume no fone: só quando a faixa vai para PA e fone' : 'Volume desta faixa no fone')}"></div>`;
+    : `<div class="knob pan ${S.rehearsal ? '' : 'idle'}" data-k="${o.knob}" style="--a:${(o.knob - 50) * 2.7}deg" title="Toque para ajustar o pan"></div>`;
   const meters = o.stereo ? '<div class="vu vvu"><i></i></div><div class="vu vvu vvu2"><i></i></div>' : '<div class="vu vvu"><i></i></div>';
   return `<div class="strip vstrip ${cls}" data-id="${id}" style="--c:${color}">
     <div class="vname" title="${esc(name)}">${esc(name)}</div>
@@ -1263,9 +1263,7 @@ function renderMixer() {
   $('#mixer').innerHTML = s && s.tracks.length
     ? mixSorted(s.tracks).map((t) => stripHtml(t.id, t.name, trackColor(t), t.vol,
       `<button class="m ${t.mute ? 'on' : ''}">M</button><button class="s ${t.solo ? 'on' : ''}" ${t.role === 'vs' ? '' : 'disabled'}>S</button>`,
-      t.mute ? 'muted' : '', S.rehearsal
-        ? { knob: t.pan === undefined ? 50 : t.pan, knobOff: false, knobTitle: 'Pan: esquerda / direita (fone comum)', tag: outBtn(trackDest(t), !!t.out) }
-        : { knob: t.fone === undefined ? 50 : t.fone, knobOff: trackDest(t) !== 'ambos', tag: outBtn(trackDest(t), !!t.out) })).join('')
+      t.mute ? 'muted' : '', { knob: t.pan === undefined ? 50 : +t.pan, tag: outBtn(trackDest(t), !!t.out) })).join('')
     : '<p class="hint vempty">Carregue uma música para ver as faixas.</p>';
 }
 
@@ -1826,27 +1824,47 @@ $('#mixer').addEventListener('click', (e) => {
   applyGains(); saveSongSoon(E.song);
 });
 
-// knob: arraste para cima/baixo · toque 2× volta ao meio (igual ao PA)
-let knobDrag = null;
-mixerRoot.addEventListener('pointerdown', (e) => {
-  const k = e.target.closest('.knob[data-k]'); if (!k || k.classList.contains('off')) return;
-  e.preventDefault();
-  knobDrag = { k, y: e.clientY, v: +k.dataset.k };
-  try { k.setPointerCapture(e.pointerId); } catch (err) { /* ok */ }
-});
-mixerRoot.addEventListener('pointermove', (e) => {
-  if (!knobDrag) return;
-  const v = Math.max(0, Math.min(100, Math.round(knobDrag.v + (knobDrag.y - e.clientY) * 0.6)));
-  setKnob(knobDrag.k, v);
-});
-['pointerup', 'pointercancel'].forEach((ev) => mixerRoot.addEventListener(ev, () => { knobDrag = null; }));
-mixerRoot.addEventListener('dblclick', (e) => { const k = e.target.closest('.knob[data-k]'); if (k && !k.classList.contains('off')) setKnob(k, 50); });
-function setKnob(k, v) {
-  k.dataset.k = v; k.style.setProperty('--a', (v - 50) * 2.7 + 'deg');
-  const t = E.song && E.song.tracks.find((x) => x.id === k.closest('.strip').dataset.id); if (!t) return;
-  if (S.rehearsal) t.pan = v; else t.fone = v;
+// knob de pan: um toque abre o pan grande na tela
+const panLabel = (v) => (v == 50 ? 'Centro' : v < 50 ? 'Esquerda ' + Math.round((50 - v) * 2) + '%' : 'Direita ' + Math.round((v - 50) * 2) + '%');
+let panTrack = null;
+function openPan(id) {
+  const t = E.song && E.song.tracks.find((x) => x.id === id); if (!t) return;
+  panTrack = t;
+  const v = t.pan === undefined ? 50 : +t.pan;
+  $('#pan-title').textContent = 'Pan · ' + t.name;
+  $('#pan-range').value = v; $('#pan-val').textContent = panLabel(v);
+  const ambos = trackDest(t) === 'ambos';
+  $('#pan-fone-row').classList.toggle('hidden', S.rehearsal || !ambos);
+  $('#pan-fone').value = t.fone === undefined ? 50 : t.fone;
+  panNote();
+  $('#pan-sheet').classList.remove('hidden');
+}
+function panNote() {
+  $('#pan-note').classList.toggle('hidden', S.rehearsal);
+  $('#pan-fc').textContent = S.rehearsal ? 'Fone comum: ligado' : 'Ligar Fone comum';
+  $('#pan-fc').classList.toggle('on', S.rehearsal);
+}
+function setPan(v) {
+  const t = panTrack; if (!t) return;
+  v = Math.max(0, Math.min(100, Math.round(v)));
+  if (Math.abs(v - 50) <= 2) v = 50; // gruda no centro
+  t.pan = v; $('#pan-range').value = v; $('#pan-val').textContent = panLabel(v);
+  const k = document.querySelector(`#mixer .strip[data-id="${t.id}"] .knob`);
+  if (k) { k.dataset.k = v; k.style.setProperty('--a', (v - 50) * 2.7 + 'deg'); }
   saveSongSoon(E.song); applyRouting(true);
 }
+mixerRoot.addEventListener('click', (e) => {
+  const k = e.target.closest('.knob[data-k]'); if (!k) return;
+  const st = k.closest('.strip'); if (st && st.dataset.id && st.dataset.id[0] !== '_') openPan(st.dataset.id);
+});
+$('#pan-range').addEventListener('input', (e) => setPan(+e.target.value));
+$('#pan-c').addEventListener('click', () => setPan(50));
+$('#pan-l').addEventListener('click', () => setPan(0));
+$('#pan-r').addEventListener('click', () => setPan(100));
+$('#pan-fone').addEventListener('input', (e) => { if (!panTrack) return; panTrack.fone = +e.target.value; saveSongSoon(E.song); applyRouting(true); });
+$('#pan-fc').addEventListener('click', () => { setRehearsal(!S.rehearsal); panNote(); if (panTrack) $('#pan-fone-row').classList.toggle('hidden', S.rehearsal || trackDest(panTrack) !== 'ambos'); });
+$('#pan-close').addEventListener('click', () => { $('#pan-sheet').classList.add('hidden'); panTrack = null; });
+$('#pan-sheet').addEventListener('click', (e) => { if (e.target.id === 'pan-sheet') { $('#pan-sheet').classList.add('hidden'); panTrack = null; } });
 
 // loop de interface (posição e medidores)
 function uiLoop() {

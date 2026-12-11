@@ -373,6 +373,18 @@
     <button id="pick-cancel">Fechar</button>
   </div>
 </div>
+<div id="pan-sheet" class="sheet hidden">
+  <div class="sheet-box">
+    <div id="pan-title" class="sheet-title">Pan</div>
+    <div class="pan-big"><span>E</span><input type="range" id="pan-range" min="0" max="100" value="50"><span>D</span></div>
+    <div id="pan-val" class="pan-val">Centro</div>
+    <div class="pan-btns"><button id="pan-l">Esquerda</button><button id="pan-c">Centro</button><button id="pan-r">Direita</button></div>
+    <div id="pan-note" class="pan-note">Com a interface (Scarlett) o lado esquerdo é o PA e o direito é o fone, por isso o pan só funciona com o <b>Fone comum</b> ligado (fone direto no iPhone). No culto, deixe desligado.</div>
+    <button id="pan-fc" class="sheet-wide">Ligar Fone comum</button>
+    <div id="pan-fone-row" class="pan-fone hidden"><span>Volume desta faixa no fone</span><input type="range" id="pan-fone" min="0" max="100" value="50"></div>
+    <button id="pan-close">Fechar</button>
+  </div>
+</div>
 <div id="toast" class="toast hidden"></div>
 <div id="loading" class="loading hidden"><div class="spinner"></div><div id="loading-text">Carregando...</div></div>
 

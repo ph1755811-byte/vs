@@ -182,3 +182,16 @@ button.tag{font:inherit;font-size:8.5px;letter-spacing:.08em}
 .ftrack::before{content:"";position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:var(--line2);border-radius:1px}
 .fk{position:absolute;left:50%;width:20px;height:20px;margin-left:-10px;transform:translateY(50%);border-radius:50%;background:var(--text);border:3px solid #17160f;box-shadow:0 0 0 1px var(--line2)}
 .vstrip.muted .fk{opacity:.45}
+
+/* pan grande */
+.knob.pan{cursor:pointer}
+.knob.pan.idle{opacity:.55}
+.pan-big{display:flex;align-items:center;gap:12px;margin:14px 0 6px;font-weight:700;color:var(--muted)}
+.pan-big input{flex:1;height:44px}
+#pan-range::-webkit-slider-thumb{width:34px;height:34px}
+.pan-val{text-align:center;font-size:22px;font-weight:700;margin-bottom:12px}
+.pan-btns{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}
+.pan-btns button{min-height:46px}
+.pan-note{font-size:13px;color:var(--muted);line-height:1.4;margin-bottom:8px}
+#pan-fc.on{border-color:#9aab45;color:#c9d77a}
+.pan-fone{display:flex;flex-direction:column;gap:6px;margin:6px 0 12px;font-size:13px;color:var(--muted)}
