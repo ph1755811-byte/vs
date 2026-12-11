@@ -367,3 +367,8 @@ button{touch-action:manipulation;-webkit-user-select:none;user-select:none}
 .ed-view.ed-full #ed-cursor{margin:0;font-size:12px}
 .ed-view.ed-full #ed-canvas{flex:1 1 0;min-height:0;height:auto;border-radius:6px}
 body.noscroll{overflow:hidden}
+
+.mix-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.mix-tools{margin-left:auto;display:flex;gap:6px}
+#mix-order.on{background:#e0b44c;color:#1a1400;border-color:#8a6a1c}
+.vbtns button.mv{min-width:30px;font-size:12px}

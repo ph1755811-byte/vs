@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.5.1';
+const APP_VERSION = '2.5.2';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -1096,6 +1096,15 @@ function nextDest(cur, role) {
   const n = OUT_CYCLE[(OUT_CYCLE.indexOf(cur) + 1) % 3];
   return n === defaultDest(role) ? '' : n;
 }
+// organizar: muda a ordem das faixas no mixer (fica salva na música)
+var mixOrdering = false; // var: pode ser lido antes desta linha rodar (loadSong na abertura)
+function moveTrack(id, dir) {
+  const tr = E.song && E.song.tracks; if (!tr) return;
+  const i = tr.findIndex((x) => x.id === id), j = i + dir;
+  if (i < 0 || j < 0 || j >= tr.length) return;
+  [tr[i], tr[j]] = [tr[j], tr[i]];
+  saveSongSoon(E.song); renderMixer();
+}
 function renderMixer() {
   $('#masters').innerHTML =
     stripHtml('_vs', 'VS (PA)', '#f3eee2', S.vsVol, `<button class="lk ${S.vsToFone ? 'on' : ''}" data-link="vsToFone" title="Mandar os instrumentos também para o fone">+FONE</button>`, 'master') +
@@ -1105,7 +1114,9 @@ function renderMixer() {
   const s = E.song;
   $('#mixer').innerHTML = s && s.tracks.length
     ? s.tracks.map((t, i) => stripHtml(t.id, t.name, trackColor(t, i), t.vol,
-      `<button class="m ${t.mute ? 'on' : ''}">M</button><button class="s ${t.solo ? 'on' : ''}" ${t.role === 'vs' ? '' : 'disabled'}>S</button>${outBtn(trackDest(t), !!t.out)}`,
+      mixOrdering
+        ? `<button class="mv" data-mv="-1" ${i === 0 ? 'disabled' : ''} title="Mover para a esquerda">◀</button><button class="mv" data-mv="1" ${i === s.tracks.length - 1 ? 'disabled' : ''} title="Mover para a direita">▶</button>`
+        : `<button class="m ${t.mute ? 'on' : ''}">M</button><button class="s ${t.solo ? 'on' : ''}" ${t.role === 'vs' ? '' : 'disabled'}>S</button>${outBtn(trackDest(t), !!t.out)}`,
       t.mute ? 'muted' : '')).join('')
     : '<p class="hint vempty">Carregue uma música para ver as faixas.</p>';
 }
@@ -1130,6 +1141,7 @@ function onFader(id, val) {
 
 async function loadSong(song, index) {
   if (!song) return null;
+  if (mixOrdering) $('#mix-order').click();
   loading(true, 'Carregando ' + song.name + '...');
   try {
     await E.load(song);
@@ -1562,8 +1574,25 @@ $('#masters').addEventListener('click', (e) => {
   } else return;
   renderMixer(); applyRouting();
 });
+$('#mix-order').addEventListener('click', () => {
+  if (!E.song) return toast('Carregue uma música');
+  mixOrdering = !mixOrdering;
+  $('#mix-order').classList.toggle('on', mixOrdering);
+  $('#mix-order').textContent = mixOrdering ? '✓ Pronto' : '⇄ Organizar';
+  $('#mix-guide-first').classList.toggle('hidden', !mixOrdering);
+  renderMixer();
+  if (mixOrdering) toast('Use ◀ ▶ embaixo de cada faixa para mudar a ordem');
+});
+$('#mix-guide-first').addEventListener('click', () => {
+  const tr = E.song && E.song.tracks; if (!tr) return;
+  const rank = (t) => (/click|clique|metr/i.test(t.name) ? 0 : /guia|guide|cue/i.test(t.name) ? 1 : t.role === 'fone' ? 2 : 3);
+  const sorted = tr.map((t, i) => ({ t, i })).sort((a, b) => rank(a.t) - rank(b.t) || a.i - b.i).map((x) => x.t);
+  E.song.tracks.splice(0, tr.length, ...sorted);
+  saveSongSoon(E.song); renderMixer(); toast('Click e guia na frente');
+});
 $('#mixer').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b || !E.song) return;
+  if (b.dataset.mv) { moveTrack(b.closest('.strip').dataset.id, +b.dataset.mv); return; }
   if (b.classList.contains('ob')) {
     const t = E.song.tracks.find((x) => x.id === b.closest('.strip').dataset.id); if (!t) return;
     t.out = nextDest(trackDest(t), t.role) || undefined;
