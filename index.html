@@ -13,6 +13,7 @@
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="theme.css">
 </head>
 <body>
 <header class="topbar">
@@ -30,49 +31,45 @@
   <!-- ================= PALCO ================= -->
   <section id="view-palco" class="view active">
    <div class="palco-main">
-    <div class="row stack">
-      <select id="palco-setlist"></select>
-      <select id="end-mode" title="Ao terminar a música">
-        <option value="stop">Ao terminar: parar</option>
-        <option value="load">Ao terminar: carregar a próxima</option>
-        <option value="play">Ao terminar: tocar a próxima</option>
-      </select>
-    </div>
-    <div id="palco-songs" class="song-strip"></div>
-
-    <div class="now">
-      <div id="now-title" class="now-title">Nenhuma música carregada</div>
-      <div id="now-meta" class="now-meta"></div>
+    <div class="ptop">
+      <div class="ptop-line">
+        <button id="set-pick" class="cap-btn"><span id="set-name">Todas as músicas</span><svg viewBox="0 0 24 24" class="ico"><path d="M6 9l6 6 6-6"/></svg></button>
+        <span id="set-pos" class="cap mono"></span>
+      </div>
+      <div class="ptop-title">
+        <button id="btn-prev" class="arrow" aria-label="Música anterior"><svg viewBox="0 0 24 24" class="ico"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <div id="now-title" class="now-title">Nenhuma música</div>
+        <button id="btn-next" class="arrow" aria-label="Próxima música"><svg viewBox="0 0 24 24" class="ico"><path d="M9 5l7 7-7 7"/></svg></button>
+      </div>
+      <div id="now-meta" class="lcd mono"></div>
       <div id="now-notes" class="now-notes"></div>
+      <button id="next-card" class="next-card"><span class="nx-l">Próxima</span><b id="next-name">—</b><span id="next-meta" class="mono nx-r"></span></button>
     </div>
 
     <div class="seek">
-      <span id="t-pos" class="tnum">0:00</span>
+      <span id="t-pos" class="tnum mono">0:00</span>
       <input type="range" id="seek" min="0" max="1000" value="0" step="1">
-      <span id="t-dur" class="tnum">0:00</span>
+      <span id="t-dur" class="tnum mono">0:00</span>
     </div>
 
-    <div class="transport">
-      <button id="btn-prev" class="tbtn"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg><span>Anterior</span></button>
-      <button id="btn-stop" class="tbtn"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg><span>Parar</span></button>
-      <button id="btn-play" class="tbtn play"><svg viewBox="0 0 24 24" class="ico-play"><path d="M7 4.5v15l13-7.5z"/></svg><svg viewBox="0 0 24 24" class="ico-pause"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg><span id="play-label">Tocar</span></button>
-      <button id="btn-next" class="tbtn"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg><span>Próxima</span></button>
+    <div class="tp-main">
+      <button id="btn-stop" class="tbtn stop" aria-label="Parar"><svg viewBox="0 0 24 24" class="ico"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg></button>
+      <button id="btn-play" class="tbtn play" aria-label="Tocar"><svg viewBox="0 0 24 24" class="ico ico-play"><path d="M8 5.5v13l11-6.5z"/></svg><svg viewBox="0 0 24 24" class="ico ico-pause"><path d="M8 5v14M16 5v14"/></svg><span id="play-label" class="sr">Tocar</span></button>
     </div>
-    <div class="transport transport2">
-      <button id="btn-mark" class="tbtn"><svg viewBox="0 0 24 24"><path d="M6 3h2v18H6zM9 4h10l-2.5 4L19 12H9z"/></svg><span>Marcar parte</span></button>
-      <button id="btn-loop" class="tbtn"><svg viewBox="0 0 24 24"><path d="M7 7h9V4l4 4-4 4V9H7a3 3 0 0 0-3 3H2a5 5 0 0 1 5-5zm10 10H8v3l-4-4 4-4v3h9a3 3 0 0 0 3-3h2a5 5 0 0 1-5 5z"/></svg><span id="loop-label">Repetir parte</span></button>
-      <button id="btn-fade" class="tbtn"><svg viewBox="0 0 24 24"><path d="M3 5l18 14H3z" opacity=".9"/></svg><span>Fade out</span></button>
-      <button id="btn-panic" class="tbtn danger"><svg viewBox="0 0 24 24"><path d="M8.3 2h7.4L22 8.3v7.4L15.7 22H8.3L2 15.7V8.3zM8 8v8h8V8z"/></svg><span>Parar tudo</span></button>
+    <div class="tp-acts">
+      <button id="btn-mark" class="act"><svg viewBox="0 0 24 24" class="ico"><path d="M6 21V4M6 4h11l-2 4 2 4H6"/></svg><span>Marcar</span></button>
+      <button id="btn-loop" class="act"><svg viewBox="0 0 24 24" class="ico"><path d="M4 11V9a3 3 0 0 1 3-3h12l-3-3M20 13v2a3 3 0 0 1-3 3H5l3 3"/></svg><span id="loop-label">Repetir</span></button>
+      <button id="btn-fade" class="act"><svg viewBox="0 0 24 24" class="ico"><path d="M4 9v6h4l5 4V5L8 9H4zM17 9l4 6M21 9l-4 6"/></svg><span>Fade out</span></button>
     </div>
 
     <div class="panel sections-panel">
-      <div class="panel-title">Partes da música</div>
+      <div class="sec-head"><span class="cap">Partes</span><span id="sec-now" class="cap mono"></span></div>
       <div id="marker-list" class="sec-grid"></div>
     </div>
    </div>
    <div class="palco-side">
     <div class="panel mixer-panel">
-      <div class="panel-title mix-title">Mixer <small class="hint">deslize para o lado · toque 2× no fader para voltar a 0 dB</small><span class="mix-tools"><button id="mix-guide-first" class="small hidden">Click e guia primeiro</button><button id="mix-order" class="small">⇄ Organizar</button></span></div>
+      <div class="sec-head"><span class="cap">Mixer</span></div>
       <div class="mixer-row"><div id="masters" class="vrow"></div><div id="mixer" class="vrow"></div></div>
     </div>
 
@@ -258,6 +255,11 @@
         <label>Troca de tom do pad<select id="pref-pad-xfade">
           <option value="1">Rápida (1 s)</option><option value="3">Normal (3 s)</option><option value="6">Lenta (6 s)</option><option value="10">Bem lenta (10 s)</option>
         </select></label>
+        <label>Quando a música terminar<select id="end-mode">
+          <option value="stop">Parar</option>
+          <option value="load">Carregar a próxima</option>
+          <option value="play">Tocar a próxima</option>
+        </select></label>
         <label>Ao tocar numa parte durante a música<select id="pref-jump">
           <option value="section">Pular quando a parte atual terminar</option>
           <option value="bar">Pular no fim do compasso</option>
@@ -342,6 +344,13 @@
     <button id="ed-sheet-custom" class="sheet-wide">✎ Outro nome…</button>
     <button id="ed-sheet-del" class="danger hidden" style="width:100%;margin-bottom:8px">Excluir esta parte</button>
     <button id="ed-sheet-cancel">Cancelar</button>
+  </div>
+</div>
+<div id="pick-sheet" class="sheet hidden">
+  <div class="sheet-box">
+    <div id="pick-title" class="sheet-title"></div>
+    <div id="pick-list" class="pick-list"></div>
+    <button id="pick-cancel">Fechar</button>
   </div>
 </div>
 <div id="toast" class="toast hidden"></div>

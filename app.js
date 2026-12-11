@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.5.2';
+const APP_VERSION = '2.6.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -99,11 +99,13 @@ function defaultDest(role) { // role: 'vs' (instrumentos) ou 'fone' (click, guia
 const trackDest = (t) => t.out || defaultDest(t.role);
 const clickDest = () => S.clickOut || defaultDest('fone');
 // lista de [canal, ganho do master] para um destino
-function destRoute(dest) {
+// knob de cada faixa = volume dela no fone (só quando ela vai para PA e fone). 50 = igual ao PA
+const knobMul = (k) => { k = k === undefined ? 50 : +k; return k <= 50 ? (k / 50) ** 2 : 1 + (k - 50) / 50; };
+function destRoute(dest, foneMul = 1) {
   const m = new Map();
   const add = (kind, g) => { for (const c of chans(outCode(kind))) m.set(c, Math.max(m.get(c) || 0, g)); };
   if (dest !== 'fone') add('vs', faderGain(S.vsVol));
-  if (dest !== 'pa') add('fone', faderGain(S.foneVol));
+  if (dest !== 'pa') add('fone', faderGain(S.foneVol) * (dest === 'ambos' ? foneMul : 1));
   return [...m];
 }
 function chans(code) {
@@ -260,7 +262,7 @@ const E = {
 function applyRouting(onlyEngine) {
   if (!E.ready) return;
   const r = {};
-  if (E.song) for (const t of E.song.tracks) r[t.id] = destRoute(trackDest(t));
+  if (E.song) for (const t of E.song.tracks) r[t.id] = destRoute(trackDest(t), knobMul(t.fone));
   E.send({ type: 'route', r, click: destRoute(clickDest()) });
   if (onlyEngine) return;
   Pad.route();
@@ -738,23 +740,34 @@ function activeList() {
   return [...State.songs].sort((a, b) => a.name.localeCompare(b.name));
 }
 
+// próxima música: a escolhida na mão (se houver) ou a seguinte da setlist
+let nextOverride = null;
+function nextSong() {
+  const list = activeList();
+  if (nextOverride) { const o = list.find((x) => x.id === nextOverride); if (o) return o; nextOverride = null; }
+  const i = E.song ? list.findIndex((x) => x.id === E.song.id) : -1;
+  return list[i + 1] || null;
+}
 function renderPalco() {
-  const sel = $('#palco-setlist');
-  sel.innerHTML = '<option value="">Todas as músicas</option>' +
-    State.setlists.map((s) => `<option value="${s.id}" ${s.id === S.activeSetlist ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
+  const list = activeList();
+  const sl = State.setlists.find((x) => x.id === S.activeSetlist);
+  $('#set-name').textContent = sl ? sl.name : 'Todas as músicas';
+  const i = E.song ? list.findIndex((x) => x.id === E.song.id) : -1;
+  $('#set-pos').textContent = list.length ? `${i >= 0 ? i + 1 : '–'} / ${list.length}` : '';
   $('#end-mode').value = S.endMode;
 
-  const list = activeList();
-  $('#palco-songs').innerHTML = list.length
-    ? list.map((s, i) => `<button class="chip ${E.song && E.song.id === s.id ? 'cur' : ''}" data-i="${i}"><span class="n">${i + 1}</span>${esc(s.name)}</button>`).join('')
-    : '<span class="hint">Nenhuma música. Cadastre na aba Músicas.</span>';
-
   const s = E.song;
-  $('#now-title').textContent = s ? s.name : 'Nenhuma música carregada';
+  $('#now-title').textContent = s ? s.name : (list.length ? 'Escolha uma música' : 'Nenhuma música');
+  const box = (k, v, cls = '') => `<div class="${cls}"><small>${k}</small>${esc(v)}</div>`;
   $('#now-meta').innerHTML = s
-    ? [s.bpm ? `<b>${esc(s.bpm)}</b> BPM` : '', E.rate !== 1 ? `<b class="ratewarn">andamento ${Math.round(E.rate * 100)}%</b>` : '', s.key ? `Tom <b>${esc(s.key)}</b>` : '', s.beats ? `${esc(s.beats)}/4` : '', `${s.tracks.length} pistas`].filter(Boolean).join(' · ')
-    : 'Toque numa música acima para carregar';
+    ? [s.bpm ? box('BPM', s.bpm) : '', s.key ? box('TOM', s.key) : '', s.beats ? box('COMP', `${s.beats}/4`) : '',
+      E.rate !== 1 ? box('VEL', Math.round(E.rate * 100) + '%', 'warnbox') : ''].join('')
+    : '';
   $('#now-notes').textContent = s && s.notes ? s.notes : '';
+  const nx = s ? nextSong() : (list[0] || null);
+  $('#next-card').querySelector('.nx-l').textContent = s ? (nextOverride ? 'Próxima (escolhida)' : 'Próxima') : 'Primeira';
+  $('#next-name').textContent = nx ? nx.name : (list.length ? 'Fim da setlist' : 'Cadastre na aba Músicas');
+  $('#next-meta').textContent = nx ? [nx.key, nx.bpm].filter(Boolean).join(' · ') : '';
   $('#t-dur').textContent = fmt(E.duration);
   $('#speed').value = Math.round(E.rate * 100);
   $('#speed-val').textContent = Math.round(E.rate * 100) + '%';
@@ -1046,7 +1059,7 @@ function updateLoopBtn() {
   const btn = $('#btn-loop');
   btn.classList.toggle('on', !!E.loop);
   const sec = E.loop && currentSection();
-  $('#loop-label').textContent = E.loop ? `Repetindo${sec ? ': ' + sec.name : ''}` : 'Repetir parte';
+  $('#loop-label').textContent = E.loop ? `Repetindo${sec ? ' ' + sec.name : ''}` : 'Repetir';
 }
 
 function renderPad() {
@@ -1080,44 +1093,45 @@ function trackColor(t) {
 // canal em pé, no estilo das mesas de DAW: valor em cima, escala em dB, fader, medidor, M/S e nome colorido embaixo
 const DB_MARKS = [6, 0, -6, -12, -24, -40];
 const dbToPos = (db) => ((db + 60) / 0.66); // 0..100 no fader
-function stripHtml(id, name, color, vol, buttons = '', cls = '') {
-  const scale = DB_MARKS.map((d) => `<i style="bottom:${dbToPos(d)}%"><span>${d > 0 ? '+' + d : d}</span></i>`).join('');
+// canal no estilo Ableton: nome colorido em cima, knob (volume no fone), dB, medidor + fader de bolinha, M/S e saída
+function stripHtml(id, name, color, vol, buttons = '', cls = '', o = {}) {
+  const knob = o.knob === null ? '<div class="knob none"></div>'
+    : `<div class="knob ${o.knobOff ? 'off' : ''}" data-k="${o.knob}" style="--a:${(o.knob - 50) * 2.7}deg" title="${o.knobOff ? 'Volume no fone: só quando a faixa vai para PA e fone' : 'Volume desta faixa no fone'}"></div>`;
+  const meters = o.stereo ? '<div class="vu vvu"><i></i></div><div class="vu vvu vvu2"><i></i></div>' : '<div class="vu vvu"><i></i></div>';
   return `<div class="strip vstrip ${cls}" data-id="${id}" style="--c:${color}">
-    <div class="db">${faderDb(vol)}</div>
-    <div class="vbody"><div class="vscale">${scale}</div><input type="range" class="fader vfader" min="0" max="100" value="${vol}"><div class="vu vvu"><i></i></div></div>
+    <div class="vname" title="${esc(name)}">${esc(name)}</div>
+    ${knob}
+    <div class="db mono">${faderDb(vol)}</div>
+    <div class="vbody">${meters}<input type="range" class="fader vfader" min="0" max="100" value="${vol}"></div>
     <div class="vbtns">${buttons}</div>
-    <div class="vname" title="${esc(name)}">${esc(name)}</div></div>`;
+    ${o.tag || ''}</div>`;
+}
+// ordem fixa das faixas: voz guia, click, bateria, baixo, strings, guitarra/violão, teclados, sopro (e o resto)
+const MIX_ORDER = ['Guia', 'Click', 'Bateria e percussão', 'Baixo', 'Cordas', 'Guitarras e violões', 'Teclas', 'Pads e ambiência', 'Metais e sopros', 'Vozes', 'Outros'];
+function mixSorted(tracks) {
+  return tracks.map((t, i) => ({ t, i, r: MIX_ORDER.indexOf(trackFamily(t).name) }))
+    .sort((a, b) => (a.r < 0 ? 99 : a.r) - (b.r < 0 ? 99 : b.r) || a.i - b.i).map((x) => x.t);
 }
 function outBtn(dest, manual) {
-  return `<button class="ob ob-${dest} ${manual ? 'man' : ''}" title="Saída: toque para trocar (PA, Fone, os dois)">${OUT_LABEL[dest]}</button>`;
+  return `<button class="ob tag ob-${dest} ${manual ? 'man' : ''}" title="Saída: toque para trocar (PA, Fone, os dois)">${OUT_LABEL[dest]}</button>`;
 }
 // troca a saída: PA → FONE → PA+F. Voltar ao padrão apaga o ajuste manual
 function nextDest(cur, role) {
   const n = OUT_CYCLE[(OUT_CYCLE.indexOf(cur) + 1) % 3];
   return n === defaultDest(role) ? '' : n;
 }
-// organizar: muda a ordem das faixas no mixer (fica salva na música)
-var mixOrdering = false; // var: pode ser lido antes desta linha rodar (loadSong na abertura)
-function moveTrack(id, dir) {
-  const tr = E.song && E.song.tracks; if (!tr) return;
-  const i = tr.findIndex((x) => x.id === id), j = i + dir;
-  if (i < 0 || j < 0 || j >= tr.length) return;
-  [tr[i], tr[j]] = [tr[j], tr[i]];
-  saveSongSoon(E.song); renderMixer();
-}
 function renderMixer() {
+  const tag = (t) => `<div class="tag">${t}</div>`;
   $('#masters').innerHTML =
-    stripHtml('_vs', 'VS (PA)', '#f3eee2', S.vsVol, `<button class="lk ${S.vsToFone ? 'on' : ''}" data-link="vsToFone" title="Mandar os instrumentos também para o fone">+FONE</button>`, 'master') +
-    stripHtml('_fone', 'Fone', '#f3eee2', S.foneVol, `<button class="lk ${S.foneToPa ? 'on' : ''}" data-link="foneToPa" title="Mandar click e guia também para o PA">+PA</button>`, 'master') +
-    stripHtml('_click', 'Click gerado', '#f08a24', S.clickVol, outBtn(clickDest(), !!S.clickOut), 'master') +
-    stripHtml('_cue', 'Guia (voz)', '#e0b44c', S.cueVol, `<button class="lk cue ${cueActive(E.song) ? 'on' : ''}" title="Liga/desliga a guia falada nesta música">${cueActive(E.song) ? 'VOZ' : 'OFF'}</button>`, 'master');
+    stripHtml('_vs', 'VS · PA', '#d8d1bd', S.vsVol, `<button class="lk ${S.vsToFone ? 'on' : ''}" data-link="vsToFone" title="Mandar os instrumentos também para o fone">+F</button>`, 'master', { knob: null, stereo: true, tag: tag('MASTER') }) +
+    stripHtml('_fone', 'FONE', '#d8d1bd', S.foneVol, `<button class="lk ${S.foneToPa ? 'on' : ''}" data-link="foneToPa" title="Mandar click e guia também para o PA">+PA</button>`, 'master', { knob: null, stereo: true, tag: tag('MASTER') }) +
+    stripHtml('_click', 'Click gerado', '#f08a24', S.clickVol, '', 'master', { knob: null, tag: outBtn(clickDest(), !!S.clickOut) }) +
+    stripHtml('_cue', 'Guia voz', '#e8b04a', S.cueVol, `<button class="lk cue ${cueActive(E.song) ? 'on' : ''}" title="Liga/desliga a guia falada nesta música">${cueActive(E.song) ? 'ON' : 'OFF'}</button>`, 'master', { knob: null, tag: tag('FONE') });
   const s = E.song;
   $('#mixer').innerHTML = s && s.tracks.length
-    ? s.tracks.map((t, i) => stripHtml(t.id, t.name, trackColor(t, i), t.vol,
-      mixOrdering
-        ? `<button class="mv" data-mv="-1" ${i === 0 ? 'disabled' : ''} title="Mover para a esquerda">◀</button><button class="mv" data-mv="1" ${i === s.tracks.length - 1 ? 'disabled' : ''} title="Mover para a direita">▶</button>`
-        : `<button class="m ${t.mute ? 'on' : ''}">M</button><button class="s ${t.solo ? 'on' : ''}" ${t.role === 'vs' ? '' : 'disabled'}>S</button>${outBtn(trackDest(t), !!t.out)}`,
-      t.mute ? 'muted' : '')).join('')
+    ? mixSorted(s.tracks).map((t) => stripHtml(t.id, t.name, trackColor(t), t.vol,
+      `<button class="m ${t.mute ? 'on' : ''}">M</button><button class="s ${t.solo ? 'on' : ''}" ${t.role === 'vs' ? '' : 'disabled'}>S</button>`,
+      t.mute ? 'muted' : '', { knob: t.fone === undefined ? 50 : t.fone, knobOff: trackDest(t) !== 'ambos', tag: outBtn(trackDest(t), !!t.out) })).join('')
     : '<p class="hint vempty">Carregue uma música para ver as faixas.</p>';
 }
 
@@ -1141,7 +1155,6 @@ function onFader(id, val) {
 
 async function loadSong(song, index) {
   if (!song) return null;
-  if (mixOrdering) $('#mix-order').click();
   loading(true, 'Carregando ' + song.name + '...');
   try {
     await E.load(song);
@@ -1170,7 +1183,7 @@ function gotoSong(delta, force) {
   if (!list.length) { toast('Nenhuma música no setlist'); return null; }
   const cur = E.song ? list.findIndex((s) => s.id === E.song.id) : -1;
   const target = cur < 0 ? 0 : cur + delta;
-  if (target < 0 || target >= list.length) { toast(delta > 0 ? 'Fim do setlist' : 'Início do setlist'); return null; }
+  if (!(delta > 0 && nextOverride) && (target < 0 || target >= list.length)) { toast(delta > 0 ? 'Fim do setlist' : 'Início do setlist'); return null; }
   if (E.playing && !force) {
     if (S.confirmSwitch && (Date.now() > confirmSwitchUntil || confirmDelta !== delta)) {
       confirmSwitchUntil = Date.now() + 2000;
@@ -1182,6 +1195,10 @@ function gotoSong(delta, force) {
     E.stop();
   }
   confirmSwitchUntil = 0;
+  if (delta > 0 && nextOverride) {
+    const o = nextSong(); nextOverride = null;
+    if (o) return loadSong(o, list.indexOf(o));
+  }
   let i = E.song ? list.findIndex((s) => s.id === E.song.id) : -1;
   i = i < 0 ? 0 : i + delta;
   if (i < 0 || i >= list.length) { toast(delta > 0 ? 'Fim do setlist' : 'Início do setlist'); return null; }
@@ -1195,23 +1212,44 @@ function onSongEnded() {
 }
 
 // eventos do palco
-$('#palco-setlist').addEventListener('change', (e) => { S.activeSetlist = e.target.value; saveS(); renderPalco(); });
 $('#end-mode').addEventListener('change', (e) => { S.endMode = e.target.value; saveS(); });
-$('#palco-songs').addEventListener('click', (e) => {
-  const b = e.target.closest('.chip'); if (!b) return;
-  const list = activeList(); const i = +b.dataset.i;
-  if (E.playing) {
-    if (S.confirmSwitch && (Date.now() > confirmSwitchUntil || confirmSwitchUntil === 0 || b.dataset.confirm !== '1')) {
-      document.querySelectorAll('.chip').forEach((c) => (c.dataset.confirm = ''));
-      b.dataset.confirm = '1';
-      confirmSwitchUntil = Date.now() + 2000;
-      toast('Tocando. Toque de novo para trocar de música');
-      return;
-    }
-    E.stop();
+// escolher setlist / escolher a próxima música (janela com lista)
+let pickMode = null;
+function openPick(mode) {
+  pickMode = mode;
+  if (mode === 'set') {
+    $('#pick-title').innerHTML = '<b>Setlist</b>';
+    const opts = [{ id: '', name: 'Todas as músicas', n: State.songs.length }, ...State.setlists.map((x) => ({ id: x.id, name: x.name, n: x.songIds.length }))];
+    $('#pick-list').innerHTML = opts.map((o) => `<button class="pick ${o.id === (S.activeSetlist || '') ? 'cur' : ''}" data-id="${o.id}"><span>${esc(o.name)}</span><small class="mono">${o.n}</small></button>`).join('');
+  } else {
+    const list = activeList();
+    if (!list.length) return toast('Nenhuma música na setlist');
+    const nx = nextSong();
+    $('#pick-title').innerHTML = '<b>Escolher a próxima</b>';
+    $('#pick-list').innerHTML = list.map((x, i) => {
+      const playing = E.song && E.song.id === x.id;
+      return `<button class="pick ${nx && nx.id === x.id ? 'cur' : ''} ${playing ? 'playing' : ''}" data-id="${x.id}" ${playing ? 'disabled' : ''}><span><small class="mono n">${i + 1}</small>${esc(x.name)}</span><small class="mono">${esc([x.key, x.bpm].filter(Boolean).join(' · '))}</small></button>`;
+    }).join('');
   }
-  confirmSwitchUntil = 0;
-  loadSong(list[i], i);
+  $('#pick-sheet').classList.remove('hidden');
+}
+$('#set-pick').addEventListener('click', () => openPick('set'));
+$('#next-card').addEventListener('click', () => {
+  if (!E.song) { const l = activeList(); if (l[0]) loadSong(l[0], 0); return; }
+  openPick('next');
+});
+$('#pick-cancel').addEventListener('click', () => $('#pick-sheet').classList.add('hidden'));
+$('#pick-sheet').addEventListener('click', (e) => {
+  if (e.target.id === 'pick-sheet') { $('#pick-sheet').classList.add('hidden'); return; }
+  const b = e.target.closest('.pick'); if (!b || b.disabled) return;
+  if (pickMode === 'set') { S.activeSetlist = b.dataset.id; saveS(); nextOverride = null; }
+  else {
+    const list = activeList(), i = E.song ? list.findIndex((x) => x.id === E.song.id) : -1;
+    nextOverride = list[i + 1] && list[i + 1].id === b.dataset.id ? null : b.dataset.id;
+    toast('Próxima: ' + (songById(b.dataset.id) || {}).name);
+  }
+  $('#pick-sheet').classList.add('hidden');
+  renderPalco();
 });
 $('#btn-play').addEventListener('click', () => (E.playing ? E.pause() : E.play()));
 $('#btn-stop').addEventListener('click', () => E.stop());
@@ -1222,7 +1260,6 @@ $('#btn-prev').addEventListener('click', () => {
 });
 $('#btn-next').addEventListener('click', () => gotoSong(+1));
 $('#btn-fade').addEventListener('click', () => { if (E.playing) { E.fade(S.fadeSecs); toast(`Fade out de ${S.fadeSecs} segundos`); } else toast('Nada tocando'); });
-$('#btn-panic').addEventListener('click', () => E.panic());
 
 let seeking = false;
 const seekEl = $('#seek');
@@ -1574,25 +1611,8 @@ $('#masters').addEventListener('click', (e) => {
   } else return;
   renderMixer(); applyRouting();
 });
-$('#mix-order').addEventListener('click', () => {
-  if (!E.song) return toast('Carregue uma música');
-  mixOrdering = !mixOrdering;
-  $('#mix-order').classList.toggle('on', mixOrdering);
-  $('#mix-order').textContent = mixOrdering ? '✓ Pronto' : '⇄ Organizar';
-  $('#mix-guide-first').classList.toggle('hidden', !mixOrdering);
-  renderMixer();
-  if (mixOrdering) toast('Use ◀ ▶ embaixo de cada faixa para mudar a ordem');
-});
-$('#mix-guide-first').addEventListener('click', () => {
-  const tr = E.song && E.song.tracks; if (!tr) return;
-  const rank = (t) => (/click|clique|metr/i.test(t.name) ? 0 : /guia|guide|cue/i.test(t.name) ? 1 : t.role === 'fone' ? 2 : 3);
-  const sorted = tr.map((t, i) => ({ t, i })).sort((a, b) => rank(a.t) - rank(b.t) || a.i - b.i).map((x) => x.t);
-  E.song.tracks.splice(0, tr.length, ...sorted);
-  saveSongSoon(E.song); renderMixer(); toast('Click e guia na frente');
-});
 $('#mixer').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b || !E.song) return;
-  if (b.dataset.mv) { moveTrack(b.closest('.strip').dataset.id, +b.dataset.mv); return; }
   if (b.classList.contains('ob')) {
     const t = E.song.tracks.find((x) => x.id === b.closest('.strip').dataset.id); if (!t) return;
     t.out = nextDest(trackDest(t), t.role) || undefined;
@@ -1607,6 +1627,27 @@ $('#mixer').addEventListener('click', (e) => {
   if (b.classList.contains('s')) { t.solo = !t.solo; b.classList.toggle('on', t.solo); }
   applyGains(); saveSongSoon(E.song);
 });
+
+// knob: arraste para cima/baixo · toque 2× volta ao meio (igual ao PA)
+let knobDrag = null;
+mixerRoot.addEventListener('pointerdown', (e) => {
+  const k = e.target.closest('.knob[data-k]'); if (!k || k.classList.contains('off')) return;
+  e.preventDefault();
+  knobDrag = { k, y: e.clientY, v: +k.dataset.k };
+  try { k.setPointerCapture(e.pointerId); } catch (err) { /* ok */ }
+});
+mixerRoot.addEventListener('pointermove', (e) => {
+  if (!knobDrag) return;
+  const v = Math.max(0, Math.min(100, Math.round(knobDrag.v + (knobDrag.y - e.clientY) * 0.6)));
+  setKnob(knobDrag.k, v);
+});
+['pointerup', 'pointercancel'].forEach((ev) => mixerRoot.addEventListener(ev, () => { knobDrag = null; }));
+mixerRoot.addEventListener('dblclick', (e) => { const k = e.target.closest('.knob[data-k]'); if (k && !k.classList.contains('off')) setKnob(k, 50); });
+function setKnob(k, v) {
+  k.dataset.k = v; k.style.setProperty('--a', (v - 50) * 2.7 + 'deg');
+  const t = E.song && E.song.tracks.find((x) => x.id === k.closest('.strip').dataset.id); if (!t) return;
+  t.fone = v; saveSongSoon(E.song); applyRouting(true);
+}
 
 // loop de interface (posição e medidores)
 function uiLoop() {
@@ -1627,10 +1668,11 @@ function uiLoop() {
   if (sec && sec.a !== uiLoop.lastSec) {
     uiLoop.lastSec = sec.a;
     document.querySelectorAll('#marker-list .mk').forEach((b) => b.classList.toggle('cur', +b.dataset.t === sec.a && sec.name !== 'Início'));
+    $('#sec-now').textContent = sec.name !== 'Início' ? `${sec.name} · ${fmt(sec.a)}` : '';
   }
   const vu = (id, v) => {
-    const el = document.querySelector(`.strip[data-id="${id}"] .vu i`);
-    if (el) el.style.height = (100 - Math.min(100, Math.sqrt(v || 0) * 100)) + '%';
+    const h = (100 - Math.min(100, Math.sqrt(v || 0) * 100)) + '%';
+    document.querySelectorAll(`.strip[data-id="${id}"] .vu i`).forEach((el) => { el.style.height = h; });
   };
   if (E.song) for (const t of E.song.tracks) vu(t.id, (E.peaks || {})[t.id]);
   vu('_click', E.clickPeak);
