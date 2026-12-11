@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.3.1';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -75,8 +75,9 @@ const S = Object.assign({
   vsOut: '1', foneOut: '2', rehearsal: false,
   vsToFone: false, foneToPa: false, clickOut: '', // links manuais (vazio = padrão)
   padVol: 60, padBright: 45, padFollow: true, padSet: 'syn:warm',
-  clickSound: 'seco', cueVol: 80, cueOn: true, jumpMode: 'section', fadeSecs: 4, padXfade: 3, countMode: '0', confirmSwitch: true, keepAwake: true, sinkId: '',
+  clickSound: 'seco', cueVol: 80, cueOn: true, jumpMode: 'bar', fadeSecs: 4, padXfade: 3, countMode: '0', confirmSwitch: true, keepAwake: true, sinkId: '',
 }, JSON.parse(localStorage.getItem('meu-vs.settings') || '{}'));
+if (!S.jumpFix1) { S.jumpMode = 'bar'; S.jumpFix1 = true; } // pular no fim do compasso é o esperado
 if (!S.countFix1) { S.countMode = '0'; S.countFix1 = true; } // antes vinha "automática" e tocava um compasso de click antes
 const saveS = () => localStorage.setItem('meu-vs.settings', JSON.stringify(S));
 
@@ -991,9 +992,16 @@ const Jump = {
     const sec = currentSection();
     return sec && sec.b < E.duration - 0.05 && sec.b > pos + 0.02 ? sec.b : nextBar;
   },
-  set(to, name) {
+  async set(to, name) {
     if (this.q && Math.abs(this.q.to - to) < 0.01) { this.clear(); toast('Pulo cancelado'); return; }
-    const at = this.when(S.jumpMode);
+    let at = this.when(S.jumpMode);
+    // no fim do compasso: acerta a virada pelo áudio (o BPM pode não ser exato)
+    if (S.jumpMode === 'bar' && E.song && E.song.bpm > 0) {
+      const bar = 60 / E.song.bpm * (+E.song.beats || 4);
+      const r = await refineBar(E.song, at, 0);
+      at = r > E.pos + 0.05 ? r : r + bar;
+      if (!E.playing) return;
+    }
     const s = E.song, bar = s && s.bpm > 0 ? 60 / s.bpm * (+s.beats || 4) : 0;
     this.q = { at, to, name, cueAt: Math.max(at - bar, E.pos + 0.08) }; // aviso falado 1 compasso antes (ou já)
     E.send({ type: 'jump', jump: { at, to } });
@@ -1223,6 +1231,74 @@ $('#marker-list').addEventListener('click', (e) => {
 });
 const PART_NAMES = ['INTRO', 'VERSO A', 'VERSO B', 'PRÉ-REFRÃO', 'REFRÃO', 'PONTE', 'FINAL'];
 // coloca o tempo no início do compasso mais próximo. lag = atraso de quem aperta depois da virada
+/* encaixe "ouvindo": acha a cabeça do compasso pelos ataques reais do áudio,
+   em vez de confiar só na conta do BPM (que escorrega se o BPM não for exato) */
+const pcmCache = new Map();
+async function songPcm(id) {
+  if (!pcmCache.has(id)) {
+    const p = await DB.get('pcm', id).catch(() => null);
+    pcmCache.set(id, p || null);
+    if (pcmCache.size > 24) pcmCache.delete(pcmCache.keys().next().value);
+  }
+  return pcmCache.get(id);
+}
+// força de ataque (5 ms por ponto) somando as pistas; click pesa mais, bateria pesa 2, guia falada fica de fora
+async function onsetCurve(song, a, b) {
+  const hop = 0.005, n = Math.max(1, Math.round((b - a) / hop));
+  const sum = new Float32Array(n);
+  for (const tr of song.tracks || []) {
+    if (/guia|guide|cue|voz|vocal/i.test(tr.name)) continue;
+    const w = /click|clique|metr/i.test(tr.name) ? 3 : /drum|bateria|batera|kick|bumbo|snare|caixa|perc/i.test(tr.name) ? 2 : 1;
+    const p = await songPcm(tr.id); if (!p) continue;
+    const d = new Int16Array(p.data), sr = p.sr, hs = Math.max(1, Math.round(sr * hop));
+    const env = new Float32Array(n);
+    for (let k = 0; k < n; k++) {
+      const i0 = Math.round((a + k * hop) * sr); let e = 0;
+      for (let i = i0; i < i0 + hs && i < d.length; i++) if (i >= 0) { const v = d[i] / 32768; e += v * v; }
+      env[k] = Math.sqrt(e / hs);
+    }
+    let mx = 0; const on = new Float32Array(n);
+    for (let k = 1; k < n; k++) { on[k] = Math.max(0, env[k] - env[k - 1]); if (on[k] > mx) mx = on[k]; }
+    if (mx < 1e-4) continue;
+    for (let k = 0; k < n; k++) sum[k] += (on[k] / mx) * w;
+  }
+  return { a, hop, on: sum };
+}
+async function refineBar(song, t, lag = 0) {
+  const bpm = +song.bpm, beats = +song.beats || 4, off = +song.clickOffset || 0;
+  const r2 = (x) => Math.max(0, Math.round(x * 100) / 100);
+  if (!(bpm > 0)) return r2(t - lag);
+  const beat = 60 / bpm, bar = beat * beats, tt = t - lag;
+  const g = off + Math.round((tt - off) / bar) * bar; // pela conta (reserva)
+  if (tt < bar * 0.5) return r2(Math.max(0, g));
+  try {
+    const a = Math.max(0, tt - bar * 2.5), b = tt + bar * 2.5;
+    const c = await onsetCurve(song, a, b);
+    const val = (x) => { const i = Math.round((x - c.a) / c.hop); let m = 0; for (let j = i - 2; j <= i + 2; j++) if (c.on[j] > m) m = c.on[j]; return m; };
+    let tot = 0; for (const v of c.on) tot += v;
+    if (tot < 0.5) return r2(g);
+    // 1) onde caem as batidas aqui (fase local)
+    let ph = 0, phS = -1;
+    for (let d = 0; d < beat; d += 0.005) {
+      let sc = 0; for (let x = a + d; x < b; x += beat) sc += val(x);
+      if (sc > phS) { phS = sc; ph = a + d; }
+    }
+    // 2) qual das batidas é a cabeça do compasso (a de ataque mais forte)
+    const acc = new Array(beats).fill(0), cnt = new Array(beats).fill(0);
+    for (let k = 0, x = ph; x < b; k++, x += beat) { acc[k % beats] += val(x); cnt[k % beats]++; }
+    const avg = acc.map((v, j) => v / Math.max(1, cnt[j]));
+    let jb = 0; avg.forEach((v, j) => { if (v > avg[jb]) jb = j; });
+    const mean = avg.reduce((x, y) => x + y, 0) / beats;
+    // sem acento claro: usa a cabeça que a conta indica
+    let first = ph + jb * beat;
+    if (!(avg[jb] > mean * 1.15)) {
+      const k0 = Math.round((g - ph) / beat); first = ph + k0 * beat;
+    }
+    // 3) a cabeça de compasso mais perto de onde você marcou
+    const n = Math.round((tt - first) / bar);
+    return r2(first + n * bar);
+  } catch (e) { console.warn('refineBar', e); return r2(g); }
+}
 function snapToBar(t, bpm, beats, off, lag = 0) {
   bpm = +bpm; beats = +beats || 4; off = +off || 0;
   if (!(bpm > 0)) return Math.max(0, Math.round((t - lag) * 100) / 100);
@@ -1248,7 +1324,7 @@ function setPartName(name) {
   if (sheetMode === 'rename' && m) { m.name = name; m.auto = false; }
   else {
     E.song.markers = E.song.markers.filter((x) => Math.abs(x.t - sheetTime) > 0.5);
-    E.song.markers.push({ name, t: sheetTime, auto: false });
+    E.song.markers.push({ name, t: sheetTime, auto: false, fixed: true });
   }
   saveSongSoon(E.song); renderMarkers();
   $('#sheet').classList.add('hidden');
@@ -1256,8 +1332,8 @@ function setPartName(name) {
 }
 $('#btn-mark').addEventListener('click', () => {
   if (!E.song) return toast('Carregue uma música');
-  const s = E.song; // ajusta ao início do compasso (descontando o atraso do toque, se estava tocando)
-  openPartSheet('add', snapToBar(E.pos, s.bpm, s.beats, s.clickOffset, E.playing ? 0.35 : 0));
+  const s = E.song, t = E.pos, lag = E.playing ? 0.35 : 0; // ajusta à cabeça do compasso (descontando o atraso do toque)
+  refineBar(s, t, lag).then((st) => openPartSheet('add', st));
 });
 $('#sheet-cancel').addEventListener('click', () => $('#sheet').classList.add('hidden'));
 $('#sheet-custom').addEventListener('click', () => {
@@ -1489,7 +1565,7 @@ $('#ed-markers').addEventListener('change', (e) => {
   const it = e.target.closest('.item'); if (!it) return;
   const m = draft.markers[+it.dataset.i];
   if (e.target.classList.contains('mk-name')) m.name = e.target.value;
-  if (e.target.classList.contains('mk-time')) { const t = parseTime(e.target.value); if (isFinite(t)) m.t = t; renderDraftMarkers(); }
+  if (e.target.classList.contains('mk-time')) { const t = parseTime(e.target.value); if (isFinite(t)) { m.t = t; m.fixed = false; } renderDraftMarkers(); }
 });
 $('#ed-markers').addEventListener('click', (e) => {
   const it = e.target.closest('.item'); if (!it) return;
@@ -1527,6 +1603,29 @@ $('#ed-files').addEventListener('change', async (e) => {
 
 $('#ed-detect').addEventListener('click', () => runAnalysis(true));
 
+// pente fino: reescuta a música e puxa cada parte para a cabeça do compasso
+$('#ed-scan').addEventListener('click', async () => {
+  if (!draft || !(draft.markers || []).length) return toast('Ainda não há partes marcadas');
+  const song = { ...draft, bpm: +$('#ed-bpm').value || +draft.bpm, beats: +$('#ed-beats').value || 4, clickOffset: +$('#ed-offset').value || 0 };
+  if (!(song.bpm > 0)) return toast('Informe o BPM primeiro (ou use "Detectar")');
+  loading(true, 'Pente fino: ouvindo a música...');
+  let moved = 0;
+  try {
+    const mk = [...draft.markers].sort((a, b) => a.t - b.t);
+    for (let i = 0; i < mk.length; i++) {
+      $('#loading-text').textContent = `Pente fino: parte ${i + 1} de ${mk.length}`;
+      if (mk[i].t < 0.05) { mk[i].t = 0; mk[i].fixed = true; continue; }
+      const t = await refineBar(song, mk[i].t, 0);
+      if (Math.abs(t - mk[i].t) > 0.02) moved++;
+      mk[i].t = t; mk[i].fixed = true;
+    }
+    const seen = new Set();
+    draft.markers = mk.filter((m) => { const k = m.t.toFixed(2); if (seen.has(k)) return false; seen.add(k); return true; });
+  } finally { loading(false); }
+  renderDraftMarkers();
+  toast(moved ? `Pente fino: ${moved} ${moved === 1 ? 'parte ajustada' : 'partes ajustadas'}. Confira e salve.` : 'Pente fino: todas já estavam na cabeça do compasso', 4000);
+});
+
 function releaseDraftPlayback(unload) {
   if (typeof EV !== 'undefined') EV.setMarkMode(false);
   if (draft && E.song && E.song.id === draft.id) {
@@ -1563,6 +1662,7 @@ $('#ed-save').addEventListener('click', async () => {
   if (draft.bpm && draft.markers && draft.markers.length) {
     const seen = new Set();
     draft.markers = draft.markers.map((m) => {
+      if (m.fixed) return m; // já encaixada ouvindo o áudio
       const t = m.t <= 0.05 ? 0 : snapToBar(m.t, draft.bpm, draft.beats, draft.clickOffset); // o começo fica no 0:00
       if (Math.abs(t - m.t) > 0.02) snapped++;
       return { ...m, t };

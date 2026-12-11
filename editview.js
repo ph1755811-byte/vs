@@ -117,13 +117,9 @@ const EV = {
     const n = Math.round((t - off) / bar);
     return Math.max(0, Math.round((off + n * bar) * 100) / 100);
   },
-  markSnap(t) {
-    const bpm = +$('#ed-bpm').value || +draft.bpm, beats = +$('#ed-beats').value || 4, off = +$('#ed-offset').value || 0;
-    const lag = 0.35; // a gente sempre aperta um pouquinho depois da virada
-    if (!(bpm > 0)) return Math.max(0, Math.round((t - lag) * 100) / 100);
-    const bar = 60 / bpm * beats;
-    const n = Math.round((t - lag - off) / bar);
-    return Math.max(0, Math.round((off + n * bar) * 100) / 100);
+  markSnap(t, lag = 0.35) { // a gente sempre aperta um pouquinho depois da virada
+    const song = { ...draft, bpm: +$('#ed-bpm').value || +draft.bpm, beats: +$('#ed-beats').value || 4, clickOffset: +$('#ed-offset').value || 0 };
+    return refineBar(song, t, lag);
   },
   setMarkMode(on) {
     this.markMode = on;
@@ -143,10 +139,12 @@ const EV = {
       if (sc) this.openSheet('rename', sc.i, sc.a);
       return;
     }
-    this.cursor = this.snap(t);
-    $('#ed-cursor').textContent = 'Ponto escolhido: ' + fmt(this.cursor);
-    this.overlay();
-    this.openSheet('add', -1, this.cursor);
+    this.markSnap(t, 0).then((st) => {
+      this.cursor = st;
+      $('#ed-cursor').textContent = 'Ponto escolhido: ' + fmt(this.cursor);
+      this.overlay();
+      this.openSheet('add', -1, this.cursor);
+    });
   },
   openSheet(mode, i, t) {
     this.sheetMode = mode; this.sheetIndex = i; this.sheetTime = t;
@@ -172,7 +170,7 @@ $('#ed-sheet').addEventListener('click', (e) => {
     draft.markers[EV.sheetIndex].auto = false;
   } else {
     draft.markers = draft.markers.filter((m) => Math.abs(m.t - EV.sheetTime) > 0.3);
-    draft.markers.push({ name, t: EV.sheetTime, auto: false });
+    draft.markers.push({ name, t: EV.sheetTime, auto: false, fixed: true });
   }
   EV.closeSheet();
   renderDraftMarkers();
@@ -196,7 +194,7 @@ $('#ed-sheet-custom').addEventListener('click', () => {
   if (cur) { cur.name = name; cur.auto = false; }
   else {
     draft.markers = draft.markers.filter((m) => Math.abs(m.t - EV.sheetTime) > 0.3);
-    draft.markers.push({ name, t: EV.sheetTime, auto: false });
+    draft.markers.push({ name, t: EV.sheetTime, auto: false, fixed: true });
   }
   EV.closeSheet(); renderDraftMarkers(); toast(`${name} em ${fmt(EV.sheetTime)}`);
 });
@@ -208,8 +206,8 @@ $('#ed-play').addEventListener('click', async () => {
   if (E.playing && mine) {
     const t = E.pos;
     E.pause();
-    if (EV.markMode) { // pausou = começa uma parte nova aqui
-      const st = EV.markSnap(t);
+    if (EV.markMode) { // pausou = começa uma parte nova aqui, na cabeça do compasso (ouvindo o áudio)
+      const st = await EV.markSnap(t);
       EV.cursor = st; EV.overlay();
       EV.openSheet('add', -1, st);
     }
