@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.5.0';
+const APP_VERSION = '2.5.1';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -1754,33 +1754,10 @@ function nudgeOffset(dir) {
   if (v < 0) v += beat * beats; // não existe tempo negativo: vai para o mesmo tempo no compasso seguinte
   $('#ed-offset').value = v.toFixed(3);
   $('#ed-offset').dispatchEvent(new Event('change'));
-  toast(`1º tempo agora em ${v.toFixed(2)} s. Rode o Pente fino de novo.`);
+  toast(`1º tempo agora em ${v.toFixed(2)} s. Confira com ▶ Ouvir daqui.`);
 }
 $('#ed-off-minus').addEventListener('click', () => nudgeOffset(-1));
 $('#ed-off-plus').addEventListener('click', () => nudgeOffset(1));
-
-// pente fino: reescuta a música e puxa cada parte para a cabeça do compasso
-$('#ed-scan').addEventListener('click', async () => {
-  if (!draft || !(draft.markers || []).length) return toast('Ainda não há partes marcadas');
-  const song = { ...draft, bpm: +$('#ed-bpm').value || +draft.bpm, beats: +$('#ed-beats').value || 4, clickOffset: +$('#ed-offset').value || 0 };
-  if (!(song.bpm > 0)) return toast('Informe o BPM primeiro (ou use "Detectar")');
-  loading(true, 'Pente fino: ouvindo a música...');
-  let moved = 0;
-  try {
-    const mk = [...draft.markers].sort((a, b) => a.t - b.t);
-    for (let i = 0; i < mk.length; i++) {
-      $('#loading-text').textContent = `Pente fino: parte ${i + 1} de ${mk.length}`;
-      if (mk[i].t < 0.05) { mk[i].t = 0; mk[i].fixed = true; continue; }
-      const t = await refineBar(song, mk[i].t, 0);
-      if (Math.abs(t - mk[i].t) > 0.02) moved++;
-      mk[i].t = t; mk[i].fixed = true;
-    }
-    const seen = new Set();
-    draft.markers = mk.filter((m) => { const k = m.t.toFixed(2); if (seen.has(k)) return false; seen.add(k); return true; });
-  } finally { loading(false); }
-  renderDraftMarkers();
-  toast(moved ? `Pente fino: ${moved} ${moved === 1 ? 'parte ajustada' : 'partes ajustadas'}. Confira e salve.` : 'Pente fino: todas já estavam na cabeça do compasso', 4000);
-});
 
 function releaseDraftPlayback(unload) {
   if (typeof EV !== 'undefined') { EV.setMarkMode(false); if (EV.full) EV.setFull(false); }
