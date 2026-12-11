@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.3.1';
+const APP_VERSION = '2.3.2';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -1233,36 +1233,44 @@ const PART_NAMES = ['INTRO', 'VERSO A', 'VERSO B', 'PRÉ-REFRÃO', 'REFRÃO', 'P
 // coloca o tempo no início do compasso mais próximo. lag = atraso de quem aperta depois da virada
 /* encaixe "ouvindo": acha a cabeça do compasso pelos ataques reais do áudio,
    em vez de confiar só na conta do BPM (que escorrega se o BPM não for exato) */
-const pcmCache = new Map();
-async function songPcm(id) {
-  if (!pcmCache.has(id)) {
-    const p = await DB.get('pcm', id).catch(() => null);
-    pcmCache.set(id, p || null);
-    if (pcmCache.size > 24) pcmCache.delete(pcmCache.keys().next().value);
+// guarda só a "curva de ataques" de cada pista (200 pontos por segundo), nunca o áudio inteiro:
+// assim o iPhone não fica sem memória
+const onsetCache = new Map();
+async function trackOnsets(id) {
+  if (onsetCache.has(id)) return onsetCache.get(id);
+  let res = null;
+  const p = await DB.get('pcm', id).catch(() => null);
+  if (p) {
+    const d = new Int16Array(p.data), sr = p.sr, hs = Math.max(1, Math.round(sr * 0.005));
+    const n = Math.floor(d.length / hs), on = new Float32Array(n);
+    let prev = 0, mx = 0;
+    for (let k = 0; k < n; k++) {
+      let e = 0; const i0 = k * hs;
+      for (let i = i0; i < i0 + hs; i++) { const v = d[i]; e += v * v; }
+      const env = Math.sqrt(e / hs) / 32768;
+      const o = env > prev ? env - prev : 0; prev = env;
+      on[k] = o; if (o > mx) mx = o;
+    }
+    res = { on, mx, hop: hs / sr }; // passo real (ex.: 110 amostras a 22050 Hz = 4,99 ms)
   }
-  return pcmCache.get(id);
+  onsetCache.set(id, res);
+  if (onsetCache.size > 40) onsetCache.delete(onsetCache.keys().next().value);
+  return res;
 }
-// força de ataque (5 ms por ponto) somando as pistas; click pesa mais, bateria pesa 2, guia falada fica de fora
+// força de ataque (5 ms por ponto) somando as pistas; click pesa mais, bateria pesa 2, voz/guia ficam de fora
 async function onsetCurve(song, a, b) {
-  const hop = 0.005, n = Math.max(1, Math.round((b - a) / hop));
+  const hop = 0.005, n = Math.max(1, Math.round((b - a) / hop)), k0 = Math.round(a / hop);
   const sum = new Float32Array(n);
   for (const tr of song.tracks || []) {
     if (/guia|guide|cue|voz|vocal/i.test(tr.name)) continue;
     const w = /click|clique|metr/i.test(tr.name) ? 3 : /drum|bateria|batera|kick|bumbo|snare|caixa|perc/i.test(tr.name) ? 2 : 1;
-    const p = await songPcm(tr.id); if (!p) continue;
-    const d = new Int16Array(p.data), sr = p.sr, hs = Math.max(1, Math.round(sr * hop));
-    const env = new Float32Array(n);
-    for (let k = 0; k < n; k++) {
-      const i0 = Math.round((a + k * hop) * sr); let e = 0;
-      for (let i = i0; i < i0 + hs && i < d.length; i++) if (i >= 0) { const v = d[i] / 32768; e += v * v; }
-      env[k] = Math.sqrt(e / hs);
-    }
-    let mx = 0; const on = new Float32Array(n);
-    for (let k = 1; k < n; k++) { on[k] = Math.max(0, env[k] - env[k - 1]); if (on[k] > mx) mx = on[k]; }
+    const o = await trackOnsets(tr.id); if (!o) continue;
+    const at = (k) => o.on[Math.round((k0 + k) * hop / o.hop)] || 0;
+    let mx = 0; for (let k = 0; k < n; k++) { const v = at(k); if (v > mx) mx = v; }
     if (mx < 1e-4) continue;
-    for (let k = 0; k < n; k++) sum[k] += (on[k] / mx) * w;
+    for (let k = 0; k < n; k++) sum[k] += (at(k) / mx) * w;
   }
-  return { a, hop, on: sum };
+  return { a: k0 * hop, hop, on: sum };
 }
 async function refineBar(song, t, lag = 0) {
   const bpm = +song.bpm, beats = +song.beats || 4, off = +song.clickOffset || 0;
@@ -1978,18 +1986,17 @@ document.addEventListener('pointerdown', function first() {
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     const hadController = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.register('sw.js').then((reg) => reg.update()).catch(() => {});
-    // nova versão instalada: recarrega sozinho, mas nunca no meio de uma música ou edição
-    let reloading = false;
+    // nova versão instalada: NÃO recarrega sozinho. Mostra um aviso; só atualiza quando você tocar nele
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (!hadController || reloading) return;
-      const tryReload = () => {
-        const editing = !$('#song-editor').classList.contains('hidden') || !$('#setlist-editor').classList.contains('hidden');
-        if (E.playing || Pad.on || editing) { setTimeout(tryReload, 3000); return; }
-        reloading = true;
-        toast('Atualizando o app...');
-        setTimeout(() => location.reload(), 800);
-      };
-      tryReload();
+      if (!hadController || $('#update-bar')) return;
+      const bar = document.createElement('button');
+      bar.id = 'update-bar'; bar.className = 'update-bar';
+      bar.textContent = 'Versão nova disponível · toque aqui para atualizar';
+      bar.addEventListener('click', () => {
+        if (E.playing && !confirm('A música está tocando. Atualizar agora vai parar o som. Continuar?')) return;
+        location.reload();
+      });
+      document.body.appendChild(bar);
     });
   }
 })();

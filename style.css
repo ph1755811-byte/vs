@@ -351,3 +351,5 @@ button{touch-action:manipulation;-webkit-user-select:none;user-select:none}
 .mk.queued{outline:2px dashed #f3eee2;outline-offset:-3px;animation:mkq .7s ease-in-out infinite alternate}
 @keyframes mkq{from{filter:brightness(1)}to{filter:brightness(1.45)}}
 .vbtns button.lk.cue.on{background:#e0b44c;border-color:#8a6a1c;color:#1a1400}
+
+.update-bar{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:200;padding:12px;border-radius:10px;background:#e0b44c;color:#1a1400;font-weight:700;border:0;box-shadow:0 6px 20px #0008}
