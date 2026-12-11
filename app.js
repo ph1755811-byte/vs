@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.6.2';
+const APP_VERSION = '2.6.4';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -136,7 +136,7 @@ const E = {
         d.channelCountMode = 'explicit';
         d.channelInterpretation = 'discrete';
       } catch (e) { this.nOut = 2; }
-      await this.ctx.audioWorklet.addModule('worklet.js');
+      await this.ctx.audioWorklet.addModule('worklet.js?v=' + APP_VERSION); // mesma versão do app
       this.node = new AudioWorkletNode(this.ctx, 'vs-processor', {
         numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [this.nOut],
       });
@@ -149,6 +149,7 @@ const E = {
       Pad.init();
       if (S.sinkId && typeof this.ctx.setSinkId === 'function') this.ctx.setSinkId(S.sinkId).catch(() => {});
       this.ready = true;
+      setTimeout(() => this.checkRate(true), 1500);
       Guide.load();
       fixOutSettings();
       applyRouting();
@@ -163,10 +164,13 @@ const E = {
   // iPhone: ao conectar/desconectar a interface (ex.: Scarlett em 44.1 kHz), o Safari pode continuar na taxa antiga
   // e a música sai acelerada ou lenta. Aqui o app confere a taxa do aparelho e, se mudou, recria o áudio.
   rateCheckAt: 0, hwRate: 0,
+  lastRebuildAt: 0,
   async checkRate(force) {
     if (!this.ready || this.rebuilding) return false;
+    if (this.playing || (typeof Metro !== 'undefined' && Metro.on)) return false; // nunca mexe no áudio tocando
     const now = Date.now();
     if (!force && now - this.rateCheckAt < 4000) return false;
+    if (now - this.lastRebuildAt < 15000) return false; // no máximo uma recriação a cada 15 s
     this.rateCheckAt = now;
     let hw = 0;
     try {
@@ -176,6 +180,7 @@ const E = {
     this.hwRate = hw;
     if (hw && Math.abs(hw - this.ctx.sampleRate) > 1) {
       if (this.playing || (typeof Metro !== 'undefined' && Metro.on)) return false; // nunca mexe tocando; ajusta quando parar
+      this.lastRebuildAt = now;
       await this.rebuild();
       toast(`A saída de áudio mudou (${hw} Hz). Áudio reajustado.`, 4000);
       return true;
@@ -193,6 +198,8 @@ const E = {
       await this.init();
       if (song) { await this.load(song); if (pos) this.seek(pos); }
       if (padKey !== null) await Pad.play(padKey, 1);
+    } catch (e) {
+      console.error(e); toast('Não consegui reajustar o áudio. Toque na música de novo para recarregar.', 5000);
     } finally { this.rebuilding = false; }
     renderPalco();
   },
@@ -213,6 +220,8 @@ const E = {
 
   async load(song) {
     await this.init();
+    // solta o áudio da música anterior ANTES de ler a nova (senão a memória dobra e o iPhone pode fechar o app)
+    this.send({ type: 'load', tracks: [], duration: 0 });
     const tracks = [], transfer = [];
     let dur = 0;
     for (const t of song.tracks) {
@@ -251,7 +260,7 @@ const E = {
     Wake.on();
   },
   pause() { this.send({ type: 'pause' }); },
-  stop() { this.send({ type: 'stop' }); this.setLoop(null); this.pos = 0; },
+  stop() { this.send({ type: 'stop' }); this.setLoop(null); this.pos = 0; this.playing = false; },
   seek(t) { this.pos = Math.max(0, Math.min(t, this.duration)); Jump.clear(true); Guide.reset(); this.send({ type: 'seek', pos: this.pos }); if (this.playing) setTimeout(() => Pad.syncAllPulses(), 80); },
   fade(secs) { this.send({ type: 'fade', secs }); },
   panic() { this.send({ type: 'panic' }); Pad.stop(0.15); renderPad(); },
@@ -655,7 +664,9 @@ async function analyzeSong(tracks, songName, onStep) {
   let named = 0;
   if (guideRes && guidePcm && sections.length && typeof readGuideCues === 'function') {
     try {
-      const names = await readGuideCues(guidePcm.pcm, guidePcm.sr, guideRes.groups, onStep);
+      let names;
+      try { names = await readGuideCues(guidePcm.pcm, guidePcm.sr, guideRes.groups, onStep); }
+      finally { if (typeof VoiceAI !== 'undefined') VoiceAI.unload(); }
       const barLen = (60 / bpm) * beats;
       for (const sc of sections) {
         const bar = sc.t === 0 ? 0 : Math.round((sc.t - offset) / barLen);
@@ -722,6 +733,12 @@ $('#ed-bpm-double').addEventListener('click', () => { const v = +$('#ed-bpm').va
 
 /* ====================== navegação ====================== */
 function showView(v) {
+  // saiu do editor pelas abas com o rascunho tocando: solta o rascunho e volta a versão salva
+  if (v !== 'musicas' && typeof draft !== 'undefined' && draft && E.song === draft) {
+    const saved = songById(draft.id);
+    releaseDraftPlayback(true);
+    if (saved) loadSong(saved, activeList().findIndex((x) => x.id === saved.id));
+  }
   document.querySelectorAll('.tab, #btn-settings').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
   document.querySelectorAll('.view').forEach((s) => s.classList.toggle('active', s.id === 'view-' + v));
   if (v === 'palco') { renderPalco(); TV.dirty = true; }
@@ -963,8 +980,11 @@ const Guide = {
     E.send({ type: 'cue', at, id });
   },
   // chamado ~a cada 20 ms enquanto toca: agenda os avisos que estão chegando
+  lastPos: 0,
   tick() {
     const s = E.song;
+    if (E.pos < this.lastPos - 0.5) this.sent.clear(); // voltou (loop): avisa de novo
+    this.lastPos = E.pos;
     if (!this.loaded || !cueActive(s) || !(s.bpm > 0)) return;
     const beat = 60 / s.bpm, beats = +s.beats || 4, bar = beat * beats;
     const pos = E.pos, ahead = 1.5;
@@ -1013,7 +1033,8 @@ const Jump = {
     let at = this.when(S.jumpMode);
     // no fim do compasso: acerta a virada pelo áudio (o BPM pode não ser exato)
     if (S.jumpMode === 'bar' && E.song && E.song.bpm > 0) {
-      const h = await nextBarHead(E.song, E.pos);
+      let h = await nextBarHead(E.song, E.pos);
+      if (h !== null && h <= E.pos + 0.05) h = await nextBarHead(E.song, E.pos); // a análise demorou: pega a próxima
       if (h !== null) at = h;
       if (!E.playing) return;
     }
@@ -1135,11 +1156,16 @@ function renderMixer() {
     : '<p class="hint vempty">Carregue uma música para ver as faixas.</p>';
 }
 
-let saveTimer;
+const saveTimers = new Map(); // um temporizador por música (trocar de música não cancela o salvamento da outra)
 function saveSongSoon(song) {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => DB.put('songs', song).catch(() => toast('Erro ao salvar mixagem')), 600);
+  if (!song) return;
+  clearTimeout(saveTimers.get(song.id));
+  saveTimers.set(song.id, setTimeout(() => {
+    saveTimers.delete(song.id);
+    DB.put('songs', song).catch(() => toast('Erro ao salvar mixagem'));
+  }, 600));
 }
+function cancelSongSave(id) { clearTimeout(saveTimers.get(id)); saveTimers.delete(id); }
 
 function onFader(id, val) {
   if (id === '_vs') { S.vsVol = val; saveS(); }
@@ -1159,6 +1185,7 @@ async function loadSong(song, index) {
   try {
     await E.load(song);
     State.cur = song.id; State.curIndex = index;
+    rememberPlace();
     if (Pad.on && S.padFollow) {
       const k = parseKey(song.key);
       if (k !== null) {
@@ -1874,8 +1901,9 @@ $('#ed-save').addEventListener('click', async () => {
       .sort((a, b) => a.t - b.t);
   }
   delete draft._new;
-  for (const id of draftRemovedPcm) await DB.del('pcm', id).catch(() => {});
-  await DB.put('songs', draft);
+  cancelSongSave(draft.id);
+  try { await DB.put('songs', draft); } catch (e) { return toast('Não consegui salvar: ' + e.message, 5000); }
+  for (const id of draftRemovedPcm) await DB.del('pcm', id).catch(() => {}); // só apaga o áudio velho depois de salvar
   const i = State.songs.findIndex((s) => s.id === draft.id);
   if (i >= 0) State.songs[i] = draft; else State.songs.push(draft);
   const wasLoaded = E.song && E.song.id === draft.id;
@@ -1889,13 +1917,17 @@ $('#ed-save').addEventListener('click', async () => {
     showView('palco');
     return;
   }
-  if (wasLoaded) toast('Salva. As mudanças entram quando você recarregar a música.');
+  if (wasLoaded) {
+    // a música tocando passa a ser a versão salva (senão o mixer regravaria a versão antiga por cima)
+    E.song = saved; applyRouting(); applyGains(); applyClick(); renderPalco();
+    toast('Salva. Faixas novas entram quando você recarregar a música.');
+  }
   renderSongList();
 });
 // exclui a música, as pistas dela e tira dos setlists
 async function deleteSong(id, extraPcm = []) {
   const song = songById(id);
-  clearTimeout(saveTimer); // não deixa um salvamento pendente "ressuscitar" a música
+  cancelSongSave(id); // não deixa um salvamento pendente "ressuscitar" a música
   const name = song ? song.name : (draft && draft.name) || 'música';
   if (!confirm(`Excluir a música "${name}" e todas as pistas dela deste aparelho? Não dá para desfazer.`)) return false;
   if (E.song && E.song.id === id) {
@@ -2129,6 +2161,7 @@ lockEl.addEventListener('pointerleave', lockUp);
 
 /* ====================== pedal / teclado ====================== */
 document.addEventListener('keydown', (e) => {
+  if (e.repeat) return; // pedal/tecla segurada não repete comandos (não troca de música sozinho)
   const tag = (e.target.tagName || '').toLowerCase();
   if (tag === 'input' && e.target.type !== 'range' && e.target.type !== 'checkbox') return;
   if (tag === 'textarea' || tag === 'select') return;
@@ -2147,7 +2180,8 @@ setInterval(() => { if (typeof Pad !== 'undefined') Pad.autoTick(); }, 150);
 /* ====================== taxa de áudio do aparelho ====================== */
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') E.checkRate(true); });
 if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', () => setTimeout(() => E.checkRate(true), 800));
-setInterval(() => { if (document.visibilityState === 'visible' && !E.playing) E.checkRate(); }, 5000);
+// (antes conferia a cada 5 s criando um áudio de teste; isso pesava no iPhone e podia recriar o áudio à toa.
+//  Agora confere só ao voltar para o app, ao ligar/desligar a interface e logo depois de abrir.)
 
 /* ====================== toque no iPhone ====================== */
 document.addEventListener('touchstart', () => {}, { passive: true }); // ativa o efeito de toque nos botões
@@ -2157,6 +2191,22 @@ document.addEventListener('touchend', (e) => {
   if (now - lastTouchEnd < 350 && e.target.closest('button, .mk, .chip')) e.preventDefault(); // sem zoom no toque duplo
   lastTouchEnd = now;
 }, { passive: false });
+
+/* ====================== lembrar onde parou ====================== */
+// o iPhone às vezes fecha o app em segundo plano (pouca memória). Ao voltar, a música e o ponto continuam
+function rememberPlace() {
+  try { localStorage.setItem('meu-vs.place', JSON.stringify({ id: E.song ? E.song.id : '', pos: Math.max(0, E.pos || 0), at: Date.now() })); } catch (e) { /* ok */ }
+}
+setInterval(() => { if (E.song) rememberPlace(); }, 3000);
+async function restorePlace() {
+  let p = null;
+  try { p = JSON.parse(localStorage.getItem('meu-vs.place') || 'null'); } catch (e) { /* ok */ }
+  if (!p || !p.id || Date.now() - p.at > 12 * 3600e3) return;
+  const song = songById(p.id); if (!song) return;
+  const list = activeList();
+  await loadSong(song, list.findIndex((x) => x.id === song.id));
+  if (p.pos > 1) E.seek(p.pos);
+}
 
 /* ====================== início ====================== */
 // ativa o áudio no primeiro toque (o iPhone exige um toque do usuário)
@@ -2179,6 +2229,7 @@ document.addEventListener('pointerdown', function first() {
   TV.init();
   renderPalco();
   requestAnimationFrame(uiLoop);
+  restorePlace().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     const hadController = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.register('sw.js').then((reg) => reg.update()).catch(() => {});

@@ -150,6 +150,7 @@ async function restoreBackup(file, onStep) {
     await DB.put('setlists', sl);
   }
   State.songs = await DB.all('songs');
+  if (E.song) { const n = State.songs.find((x) => x.id === E.song.id); if (n) { E.song = n; applyRouting(); applyGains(); } else E.song = null; }
   State.setlists = await DB.all('setlists');
   return { songs: meta.songs.length, setlists: (meta.setlists || []).length };
 }

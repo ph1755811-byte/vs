@@ -6,6 +6,11 @@
 const VoiceAI = {
   asr: null,
   failed: false,
+  // libera a memória do reconhecedor depois de usar (o iPhone fecha a página se faltar memória)
+  async unload() {
+    const a = this.asr; this.asr = null;
+    try { if (a && a.dispose) await a.dispose(); } catch (e) { /* ok */ }
+  },
   async load(onStep) {
     if (this.asr) return this.asr;
     const T = await import('./vendor/transformers.min.js');

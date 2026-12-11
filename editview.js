@@ -170,8 +170,11 @@ const EV = {
     }
     if (E.song && draft && E.song.id === draft.id && (E.playing || E.pos > 0)) {
       // com zoom, a tela acompanha a música tocando
-      if (E.playing && !this.drag && this.vd < this.dur - 0.5 && (E.pos > this.v0 + this.vd * 0.95 || E.pos < this.v0)) {
-        this.v0 = E.pos - this.vd * 0.1; this.clampView(); this.draw(); return;
+      const pp = Math.max(0, E.pos);
+      if (E.playing && !this.drag && this.vd < this.dur - 0.5 && (pp > this.v0 + this.vd * 0.95 || pp < this.v0)) {
+        const old = this.v0;
+        this.v0 = pp - this.vd * 0.1; this.clampView();
+        if (Math.abs(this.v0 - old) > 0.01) { this.draw(); return; } // só redesenha se a janela andou de verdade
       }
       const x = this.tx(Math.max(0, E.pos));
       c.fillStyle = '#f3eee2'; c.fillRect(x - 1, 0, 2, this.h);

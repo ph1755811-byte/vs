@@ -35,6 +35,7 @@ class VSProcessor extends AudioWorkletProcessor {
         this.playing = false;
         this.pos = 0;
         this.loop = null;
+        this.jump = null; this.cueQ = []; this.voices = []; this.after = null; this.m = 0;
         this.tracks = m.tracks.map((t) => {
           const d = new Int16Array(t.buf);
           return { id: t.id, d, len: d.length, sr: t.sr, g: 0, target: 0, ch: [0], cg: [1], cgc: [1], peak: 0 };
@@ -67,7 +68,7 @@ class VSProcessor extends AudioWorkletProcessor {
         this.countEnd = m.countEnd ?? -1e9;
         this.playing = true;
         this.m = 0; this.mTarget = 1; this.mStep = 1 / (0.01 * sampleRate);
-        this.after = null;
+        this.after = null; this.voices = [];
         // começa as pistas já no volume certo
         for (const t of this.tracks) t.g = t.target;
         break;
@@ -114,6 +115,13 @@ class VSProcessor extends AudioWorkletProcessor {
   }
 
   fadeTo(secs, after) {
+    if (this.m === 0) { // já está em silêncio (ex.: play e stop no mesmo instante): para na hora
+      this.playing = false; this.after = null; this.mTarget = 0;
+      if (after !== 'pause') { this.pos = 0; this.loop = null; }
+      this.jump = null; this.cueQ = []; this.voices = [];
+      this.port.postMessage({ type: 'stopped', reason: after, pos: this.pos });
+      return;
+    }
     this.mTarget = 0;
     this.mStep = 1 / (Math.max(secs, 0.005) * sampleRate);
     this.after = after;
@@ -250,6 +258,7 @@ class VSProcessor extends AudioWorkletProcessor {
         if (this.duration > 0 && this.pos >= this.duration) {
           this.playing = false;
           this.pos = 0;
+          this.jump = null; this.cueQ = []; this.voices = [];
           this.port.postMessage({ type: 'stopped', reason: 'ended', pos: 0 });
           break;
         }
