@@ -257,7 +257,13 @@
         <label>Troca de tom do pad<select id="pref-pad-xfade">
           <option value="1">Rápida (1 s)</option><option value="3">Normal (3 s)</option><option value="6">Lenta (6 s)</option><option value="10">Bem lenta (10 s)</option>
         </select></label>
+        <label>Ao tocar numa parte durante a música<select id="pref-jump">
+          <option value="section">Pular no fim da parte atual</option>
+          <option value="bar">Pular no fim do compasso</option>
+          <option value="now">Pular na hora</option>
+        </select></label>
       </div>
+      <label class="chk"><input type="checkbox" id="pref-cue"> Guia falada no fone (avisa a próxima parte 1 compasso antes)</label>
       <button id="pref-click-test" class="small">▶ Ouvir o click</button>
       <label class="chk"><input type="checkbox" id="pref-confirm"> Pedir 2 toques para trocar de música enquanto toca</label>
       <label class="chk"><input type="checkbox" id="pref-awake"> Manter a tela sempre ligada</label>

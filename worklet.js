@@ -20,6 +20,12 @@ class VSProcessor extends AudioWorkletProcessor {
     this.blocks = 0;
     this.clickPeak = 0;
     this.outPeak = [];
+    this.cueBufs = {};         // id -> Float32Array (voz da guia)
+    this.cueQ = [];            // [{at, id}] avisos agendados (tempo da música)
+    this.voices = [];          // avisos tocando agora [{b, i}]
+    this.cueGain = 0.8;
+    this.cuePeak = 0;
+    this.jump = null;          // {at, to} pulo agendado
     this.port.onmessage = (e) => this.onMsg(e.data);
   }
 
@@ -80,12 +86,29 @@ class VSProcessor extends AudioWorkletProcessor {
         break;
       case 'seek':
         this.pos = m.pos;
+        this.jump = null; this.cueQ = []; this.voices = [];
         break;
       case 'rate':
         this.rate = m.r;
         break;
       case 'loop':
         this.loop = m.loop;
+        break;
+      case 'cueBufs':
+        this.cueBufs = m.bufs;
+        break;
+      case 'cue':
+        this.cueQ.push({ at: m.at, id: m.id });
+        break;
+      case 'cueClear':
+        this.cueQ = [];
+        if (m.voices) this.voices = [];
+        break;
+      case 'cueGain':
+        this.cueGain = m.g;
+        break;
+      case 'jump':
+        this.jump = m.jump; // null cancela
         break;
     }
   }
@@ -118,6 +141,7 @@ class VSProcessor extends AudioWorkletProcessor {
             this.after = null;
             this.playing = false;
             if (reason !== 'pause') { this.pos = 0; this.loop = null; }
+            this.jump = null; this.cueQ = []; this.voices = [];
             this.port.postMessage({ type: 'stopped', reason, pos: this.pos });
             break;
           }
@@ -179,6 +203,30 @@ class VSProcessor extends AudioWorkletProcessor {
           }
         }
 
+        // guia falada: dispara os avisos agendados e mistura as vozes nas saídas do click
+        if (this.cueQ.length) {
+          for (let q = this.cueQ.length - 1; q >= 0; q--) {
+            const c = this.cueQ[q];
+            if (p >= c.at) {
+              if (p < c.at + 0.25 && this.cueBufs[c.id]) this.voices.push({ b: this.cueBufs[c.id], i: 0 });
+              this.cueQ.splice(q, 1);
+            }
+          }
+        }
+        if (this.voices.length) {
+          let s = 0;
+          for (let v = this.voices.length - 1; v >= 0; v--) {
+            const vo = this.voices[v];
+            s += vo.b[vo.i++];
+            if (vo.i >= vo.b.length) this.voices.splice(v, 1);
+          }
+          s *= this.cueGain;
+          const as = s < 0 ? -s : s;
+          if (as > this.cuePeak) this.cuePeak = as;
+          const cgc = ck.cgc || [];
+          for (let c = 0; c < ck.ch.length; c++) if (ck.ch[c] < nch) out[ck.ch[c]][i] += s * (cgc[c] ?? 1);
+        }
+
         // master + limitador suave
         const m = this.m;
         for (let c = 0; c < nch; c++) {
@@ -194,7 +242,11 @@ class VSProcessor extends AudioWorkletProcessor {
         }
 
         this.pos += dt;
-        if (this.loop && this.pos >= this.loop.b) this.pos = this.loop.a;
+        if (this.jump && this.pos >= this.jump.at) {
+          const j = this.jump; this.jump = null;
+          this.pos = j.to + (this.pos - j.at);
+          this.port.postMessage({ type: 'jumped', to: j.to });
+        } else if (this.loop && this.pos >= this.loop.b) this.pos = this.loop.a;
         if (this.duration > 0 && this.pos >= this.duration) {
           this.playing = false;
           this.pos = 0;
@@ -211,9 +263,9 @@ class VSProcessor extends AudioWorkletProcessor {
       for (const t of this.tracks) { peaks[t.id] = t.peak; t.peak = 0; }
       this.port.postMessage({
         type: 'pos', pos: this.pos, playing: this.playing,
-        peaks, click: this.clickPeak, out: this.outPeak.slice(),
+        peaks, click: this.clickPeak, cue: this.cuePeak, out: this.outPeak.slice(), jump: this.jump,
       });
-      this.clickPeak = 0;
+      this.clickPeak = 0; this.cuePeak = 0;
       this.outPeak.fill(0);
     }
     return true;

@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.3.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -75,7 +75,7 @@ const S = Object.assign({
   vsOut: '1', foneOut: '2', rehearsal: false,
   vsToFone: false, foneToPa: false, clickOut: '', // links manuais (vazio = padrão)
   padVol: 60, padBright: 45, padFollow: true, padSet: 'syn:warm',
-  clickSound: 'seco', fadeSecs: 4, padXfade: 3, countMode: '0', confirmSwitch: true, keepAwake: true, sinkId: '',
+  clickSound: 'seco', cueVol: 80, cueOn: true, jumpMode: 'section', fadeSecs: 4, padXfade: 3, countMode: '0', confirmSwitch: true, keepAwake: true, sinkId: '',
 }, JSON.parse(localStorage.getItem('meu-vs.settings') || '{}'));
 if (!S.countFix1) { S.countMode = '0'; S.countFix1 = true; } // antes vinha "automática" e tocava um compasso de click antes
 const saveS = () => localStorage.setItem('meu-vs.settings', JSON.stringify(S));
@@ -146,6 +146,7 @@ const E = {
       Pad.init();
       if (S.sinkId && typeof this.ctx.setSinkId === 'function') this.ctx.setSinkId(S.sinkId).catch(() => {});
       this.ready = true;
+      Guide.load();
       fixOutSettings();
       applyRouting();
       renderAjustes();
@@ -196,9 +197,12 @@ const E = {
   onMsg(m) {
     if (m.type === 'pos') {
       this.pos = m.pos; this.playing = m.playing;
-      this.peaks = m.peaks; this.clickPeak = m.click; this.outPeaks = m.out;
+      this.peaks = m.peaks; this.clickPeak = m.click; this.cuePeak = m.cue; this.outPeaks = m.out;
+      if (this.playing) Guide.tick();
+    } else if (m.type === 'jumped') {
+      this.pos = m.to; Jump.done();
     } else if (m.type === 'stopped') {
-      this.playing = false; this.pos = m.pos;
+      this.playing = false; this.pos = m.pos; Jump.clear(true); Guide.reset();
       if (m.reason === 'stop' || m.reason === 'ended' || m.reason === 'fade') { this.setLoop(null); }
       if (m.reason === 'ended' || m.reason === 'fade') onSongEnded();
     }
@@ -235,14 +239,17 @@ const E = {
       countEnd = off;
       from = off - bars * (s.beats || 4) * 60 / s.bpm;
     }
+    this.countEnd = countEnd;
+    Guide.reset();
     this.send({ type: 'play', pos: from, countEnd });
+    this.pos = from;
     setTimeout(() => Pad.syncAllPulses(), 80);
     this.playing = true;
     Wake.on();
   },
   pause() { this.send({ type: 'pause' }); },
   stop() { this.send({ type: 'stop' }); this.setLoop(null); this.pos = 0; },
-  seek(t) { this.pos = Math.max(0, Math.min(t, this.duration)); this.send({ type: 'seek', pos: this.pos }); if (this.playing) setTimeout(() => Pad.syncAllPulses(), 80); },
+  seek(t) { this.pos = Math.max(0, Math.min(t, this.duration)); Jump.clear(true); Guide.reset(); this.send({ type: 'seek', pos: this.pos }); if (this.playing) setTimeout(() => Pad.syncAllPulses(), 80); },
   fade(secs) { this.send({ type: 'fade', secs }); },
   panic() { this.send({ type: 'panic' }); Pad.stop(0.15); renderPad(); },
   setRate(r) { this.rate = r; this.send({ type: 'rate', r }); if (typeof Pad !== 'undefined' && Pad.layers.length) Pad.syncAllPulses(); },
@@ -271,6 +278,7 @@ function applyGains() {
     }
   }
   E.send({ type: 'gains', g, click: faderGain(S.clickVol) * 0.8 });
+  E.send({ type: 'cueGain', g: faderGain(S.cueVol) * 0.9 });
   applyRouting(true);
   if (typeof Metro !== 'undefined') Metro.setVol();
 }
@@ -762,6 +770,7 @@ function renderMarkers() {
     : '<p class="hint">Sem partes marcadas. Elas aparecem sozinhas ao importar, ou use "Marcar parte".</p>';
   uiLoop.lastSec = null;
   TV.dirty = true;
+  renderJumpQueue();
 }
 
 /* ====================== tela de faixas (ondas + partes) ====================== */
@@ -901,6 +910,114 @@ const TV = {
     E.seek(t);
   },
 };
+/* ====================== guia falada ====================== */
+// avisa no fone o nome da próxima parte, 1 compasso antes (voz gravada em cues/*.wav)
+const CUE_IDS = ['intro', 'verso', 'versob', 'pre', 'refrao', 'ponte', 'final', '1', '2', '3', '4'];
+function cueIdFor(name) {
+  const n = String(name || '').toLowerCase();
+  if (n.startsWith('intro')) return 'intro';
+  if (n.startsWith('pré') || n.startsWith('pre')) return 'pre';
+  if (n.startsWith('refr')) return 'refrao';
+  if (n.startsWith('ponte')) return 'ponte';
+  if (n.startsWith('final') || n.startsWith('fim')) return 'final';
+  if (n.startsWith('verso b')) return 'versob';
+  if (n.startsWith('verso')) return 'verso';
+  return null;
+}
+// a música já tem faixa de guia? então a guia falada fica desligada (a não ser que você ligue)
+const hasGuideTrack = (s) => (s.tracks || []).some((t) => /guia|guide|cue/i.test(t.name));
+const cueActive = (s) => !!s && S.cueOn && (s.cueOn !== undefined ? s.cueOn : !hasGuideTrack(s));
+const Guide = {
+  loaded: false, sent: new Set(),
+  async load() {
+    try {
+      const bufs = {};
+      for (const id of CUE_IDS) {
+        const r = await fetch(`cues/${id}.wav`);
+        const ab = await E.ctx.decodeAudioData(await r.arrayBuffer());
+        bufs[id] = ab.getChannelData(0).slice();
+      }
+      E.send({ type: 'cueBufs', bufs });
+      this.loaded = true;
+    } catch (e) { console.warn('guia falada', e); }
+  },
+  reset() { this.sent.clear(); if (E.ready) E.send({ type: 'cueClear' }); },
+  push(at, id) {
+    const key = at.toFixed(3) + id;
+    if (this.sent.has(key)) return;
+    this.sent.add(key);
+    E.send({ type: 'cue', at, id });
+  },
+  // chamado ~a cada 20 ms enquanto toca: agenda os avisos que estão chegando
+  tick() {
+    const s = E.song;
+    if (!this.loaded || !cueActive(s) || !(s.bpm > 0)) return;
+    const beat = 60 / s.bpm, beats = +s.beats || 4, bar = beat * beats;
+    const pos = E.pos, ahead = 1.5;
+    // contagem falada no último compasso da contagem
+    if (E.countEnd > -1e8 && pos < E.countEnd && beats <= 4) {
+      for (let k = 0; k < beats; k++) {
+        const at = E.countEnd - bar + k * beat;
+        if (at > pos - 0.05 && at - pos < ahead) this.push(at, String(k + 1));
+      }
+    }
+    const mk = [...(s.markers || [])].sort((a, b) => a.t - b.t);
+    const j = Jump.q;
+    for (const m of mk) {
+      if (m.t < bar * 0.9) continue; // a primeira parte, no começo, não precisa de aviso
+      if (j && m.t > j.at - 0.05) break; // depois do pulo agendado, quem avisa é o pulo
+      const id = cueIdFor(m.name); if (!id) continue;
+      const at = m.t - bar;
+      if (at > pos - 0.05 && at - pos < ahead) this.push(at, id);
+    }
+    if (j && j.cueAt !== undefined) {
+      const id = cueIdFor(j.name);
+      if (id && j.cueAt > pos - 0.05 && j.cueAt - pos < ahead) this.push(j.cueAt, id);
+    }
+  },
+};
+
+/* ====================== pular para outra parte no tempo certo ====================== */
+const JUMP_LABEL = { section: 'no fim da parte', bar: 'no fim do compasso', now: 'agora' };
+const Jump = {
+  q: null, // {at, to, name}
+  // calcula quando pular a partir de agora
+  when(mode) {
+    const s = E.song, pos = E.pos;
+    if (mode === 'now' || !(s && s.bpm > 0)) return pos + 0.03;
+    const bar = 60 / s.bpm * (+s.beats || 4), off = +s.clickOffset || 0;
+    const nextBar = off + Math.ceil((pos - off + 0.02) / bar) * bar;
+    if (mode === 'bar') return nextBar;
+    const sec = currentSection();
+    return sec && sec.b < E.duration - 0.05 && sec.b > pos + 0.02 ? sec.b : nextBar;
+  },
+  set(to, name) {
+    if (this.q && Math.abs(this.q.to - to) < 0.01) { this.clear(); toast('Pulo cancelado'); return; }
+    const at = this.when(S.jumpMode);
+    const s = E.song, bar = s && s.bpm > 0 ? 60 / s.bpm * (+s.beats || 4) : 0;
+    this.q = { at, to, name, cueAt: Math.max(at - bar, E.pos + 0.08) }; // aviso falado 1 compasso antes (ou já)
+    E.send({ type: 'jump', jump: { at, to } });
+    Guide.reset(); // refaz os avisos levando o pulo em conta
+    renderJumpQueue();
+    toast(`Vai para ${name} ${JUMP_LABEL[S.jumpMode] || ''}`);
+  },
+  clear(silent) {
+    if (!this.q) return;
+    this.q = null;
+    if (!silent && E.ready) { E.send({ type: 'jump', jump: null }); Guide.reset(); }
+    renderJumpQueue();
+  },
+  done() {
+    this.q = null; Guide.reset(); renderJumpQueue();
+    if (E.loop) { const sec = currentSection(); if (sec) E.setLoop({ a: sec.a, b: sec.b }); }
+    if (typeof Pad !== 'undefined') setTimeout(() => Pad.syncAllPulses(), 30);
+  },
+};
+function renderJumpQueue() {
+  const q = Jump.q;
+  document.querySelectorAll('#marker-list .mk').forEach((b) => b.classList.toggle('queued', !!q && Math.abs(+b.dataset.t - q.to) < 0.01));
+}
+
 function currentSection() {
   const s = E.song;
   if (!s) return null;
@@ -970,7 +1087,8 @@ function renderMixer() {
   $('#masters').innerHTML =
     stripHtml('_vs', 'VS (PA)', '#f3eee2', S.vsVol, `<button class="lk ${S.vsToFone ? 'on' : ''}" data-link="vsToFone" title="Mandar os instrumentos também para o fone">+FONE</button>`, 'master') +
     stripHtml('_fone', 'Fone', '#f3eee2', S.foneVol, `<button class="lk ${S.foneToPa ? 'on' : ''}" data-link="foneToPa" title="Mandar click e guia também para o PA">+PA</button>`, 'master') +
-    stripHtml('_click', 'Click gerado', '#f08a24', S.clickVol, outBtn(clickDest(), !!S.clickOut), 'master');
+    stripHtml('_click', 'Click gerado', '#f08a24', S.clickVol, outBtn(clickDest(), !!S.clickOut), 'master') +
+    stripHtml('_cue', 'Guia (voz)', '#e0b44c', S.cueVol, `<button class="lk cue ${cueActive(E.song) ? 'on' : ''}" title="Liga/desliga a guia falada nesta música">${cueActive(E.song) ? 'VOZ' : 'OFF'}</button>`, 'master');
   const s = E.song;
   $('#mixer').innerHTML = s && s.tracks.length
     ? s.tracks.map((t, i) => stripHtml(t.id, t.name, trackColor(t, i), t.vol,
@@ -989,6 +1107,7 @@ function onFader(id, val) {
   if (id === '_vs') { S.vsVol = val; saveS(); }
   else if (id === '_fone') { S.foneVol = val; saveS(); }
   else if (id === '_click') { S.clickVol = val; saveS(); }
+  else if (id === '_cue') { S.cueVol = val; saveS(); }
   else if (E.song) {
     const t = E.song.tracks.find((x) => x.id === id);
     if (t) { t.vol = val; saveSongSoon(E.song); }
@@ -1098,6 +1217,7 @@ $('#marker-list').addEventListener('contextmenu', (e) => e.preventDefault());
 $('#marker-list').addEventListener('click', (e) => {
   const b = e.target.closest('.mk'); if (!b) return;
   if (mkHeld) { mkHeld = false; return; } // foi um "segurar", não um toque
+  if (E.playing && S.jumpMode !== 'now') { Jump.set(+b.dataset.t, b.querySelector('b').textContent); return; }
   E.seek(+b.dataset.t);
   if (E.loop) { const sec = currentSection(); if (sec) E.setLoop({ a: sec.a, b: sec.b }); }
 });
@@ -1206,7 +1326,13 @@ mixerRoot.addEventListener('dblclick', (e) => {
 });
 $('#masters').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.link) {
+  if (b.classList.contains('cue')) {
+    if (!E.song) return toast('Carregue uma música');
+    E.song.cueOn = !cueActive(E.song);
+    if (E.song.cueOn && !S.cueOn) { S.cueOn = true; saveS(); }
+    saveSongSoon(E.song); Guide.reset();
+    toast(E.song.cueOn ? 'Guia falada ligada nesta música' : 'Guia falada desligada nesta música');
+  } else if (b.dataset.link) {
     S[b.dataset.link] = !S[b.dataset.link]; saveS();
     toast(b.dataset.link === 'vsToFone'
       ? (S.vsToFone ? 'Instrumentos também no fone' : 'Instrumentos só no PA')
@@ -1260,6 +1386,7 @@ function uiLoop() {
   };
   if (E.song) for (const t of E.song.tracks) vu(t.id, (E.peaks || {})[t.id]);
   vu('_click', E.clickPeak);
+  vu('_cue', E.cuePeak);
   const op = E.outPeaks || [];
   const vsCh = chans(outCode('vs')), foneCh = chans(outCode('fone'));
   vu('_vs', Math.max(0, ...vsCh.map((c) => op[c] || 0)));
@@ -1613,6 +1740,8 @@ function renderPrefs() {
   $('#pref-fade').value = String(S.fadeSecs);
   $('#pref-pad-xfade').value = String(S.padXfade);
   $('#pref-count').value = S.countMode;
+  $('#pref-jump').value = S.jumpMode;
+  $('#pref-cue').checked = S.cueOn;
   $('#pref-confirm').checked = S.confirmSwitch;
   $('#pref-awake').checked = S.keepAwake;
 }
@@ -1621,6 +1750,8 @@ $('#pref-click-vol').addEventListener('input', (e) => { S.clickVol = +e.target.v
 $('#pref-fade').addEventListener('change', (e) => { S.fadeSecs = +e.target.value; saveS(); });
 $('#pref-pad-xfade').addEventListener('change', (e) => { S.padXfade = +e.target.value; saveS(); });
 $('#pref-count').addEventListener('change', (e) => { S.countMode = e.target.value; saveS(); });
+$('#pref-jump').addEventListener('change', (e) => { S.jumpMode = e.target.value; saveS(); });
+$('#pref-cue').addEventListener('change', (e) => { S.cueOn = e.target.checked; saveS(); Guide.reset(); renderMixer(); });
 $('#pref-confirm').addEventListener('change', (e) => { S.confirmSwitch = e.target.checked; saveS(); });
 $('#pref-awake').addEventListener('change', (e) => {
   S.keepAwake = e.target.checked; saveS();
