@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.3.2';
+const APP_VERSION = '2.3.3';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -997,9 +997,8 @@ const Jump = {
     let at = this.when(S.jumpMode);
     // no fim do compasso: acerta a virada pelo áudio (o BPM pode não ser exato)
     if (S.jumpMode === 'bar' && E.song && E.song.bpm > 0) {
-      const bar = 60 / E.song.bpm * (+E.song.beats || 4);
-      const r = await refineBar(E.song, at, 0);
-      at = r > E.pos + 0.05 ? r : r + bar;
+      const h = await nextBarHead(E.song, E.pos);
+      if (h !== null) at = h;
       if (!E.playing) return;
     }
     const s = E.song, bar = s && s.bpm > 0 ? 60 / s.bpm * (+s.beats || 4) : 0;
@@ -1242,16 +1241,18 @@ async function trackOnsets(id) {
   const p = await DB.get('pcm', id).catch(() => null);
   if (p) {
     const d = new Int16Array(p.data), sr = p.sr, hs = Math.max(1, Math.round(sr * 0.005));
-    const n = Math.floor(d.length / hs), on = new Float32Array(n);
-    let prev = 0, mx = 0;
+    const n = Math.floor(d.length / hs), on = new Float32Array(n), low = new Float32Array(n);
+    const lp = 1 - Math.exp(-2 * Math.PI * 120 / sr); // graves (bumbo e baixo), até ~120 Hz
+    let prev = 0, prevL = 0, mx = 0, mxL = 0, y = 0;
     for (let k = 0; k < n; k++) {
-      let e = 0; const i0 = k * hs;
-      for (let i = i0; i < i0 + hs; i++) { const v = d[i]; e += v * v; }
-      const env = Math.sqrt(e / hs) / 32768;
+      let e = 0, el = 0; const i0 = k * hs;
+      for (let i = i0; i < i0 + hs; i++) { const v = d[i]; e += v * v; y += lp * (v - y); el += y * y; }
+      const env = Math.sqrt(e / hs) / 32768, envL = Math.sqrt(el / hs) / 32768;
       const o = env > prev ? env - prev : 0; prev = env;
-      on[k] = o; if (o > mx) mx = o;
+      const ol = envL > prevL ? envL - prevL : 0; prevL = envL;
+      on[k] = o; low[k] = ol; if (o > mx) mx = o; if (ol > mxL) mxL = ol;
     }
-    res = { on, mx, hop: hs / sr }; // passo real (ex.: 110 amostras a 22050 Hz = 4,99 ms)
+    res = { on, low, mx, mxL, hop: hs / sr }; // passo real (ex.: 110 amostras a 22050 Hz = 4,99 ms)
   }
   onsetCache.set(id, res);
   if (onsetCache.size > 40) onsetCache.delete(onsetCache.keys().next().value);
@@ -1272,40 +1273,149 @@ async function onsetCurve(song, a, b) {
   }
   return { a: k0 * hop, hop, on: sum };
 }
-async function refineBar(song, t, lag = 0) {
+/* PENTE FINO: segue as batidas da música inteira (mesmo se o andamento variar um pouco)
+   e conta os compassos a partir do 1º tempo. Cada parte só pode cair numa cabeça de compasso. */
+const gridCache = new Map();
+async function barHeads(song) {
   const bpm = +song.bpm, beats = +song.beats || 4, off = +song.clickOffset || 0;
+  if (!(bpm > 0)) return null;
+  const key = [song.id, bpm, beats, off, (song.tracks || []).map((t) => t.id).join(',')].join('|');
+  if (gridCache.has(key)) return gridCache.get(key);
+  const hop = 0.005, P = (60 / bpm) / hop; // quadros por tempo
+  // 1) curvas de ataque da música inteira: geral e só dos graves (bumbo + baixo)
+  const parts = [];
+  let dur = 0;
+  for (const tr of song.tracks || []) {
+    if (/guia|guide|cue|voz|vocal/i.test(tr.name)) continue;
+    const click = /click|clique|metr/i.test(tr.name);
+    const w = click ? 3 : /drum|bateria|batera|kick|bumbo|snare|caixa|perc/i.test(tr.name) ? 2 : 1;
+    const o = await trackOnsets(tr.id);
+    if (!o || o.mx < 1e-4) continue;
+    parts.push({ o, w, click, bass: /bass|baixo/i.test(tr.name) }); dur = Math.max(dur, o.on.length * o.hop);
+  }
+  const N = Math.floor(dur / hop);
+  if (!parts.length || N < P * 8) { gridCache.set(key, null); return null; }
+  const on = new Float32Array(N), low = new Float32Array(N), clk = new Float32Array(N);
+  for (const { o, w, click, bass } of parts) {
+    for (let k = 0; k < N; k++) {
+      const j = Math.round(k * hop / o.hop);
+      on[k] += ((o.on[j] || 0) / o.mx) * w;
+      if (o.mxL > 1e-4) low[k] += ((o.low[j] || 0) / o.mxL) * (bass ? 1.5 : 1);
+      if (click) clk[k] += (o.on[j] || 0) / o.mx;
+    }
+  }
+  let mean = 0; for (let k = 0; k < N; k++) mean += on[k]; mean /= N;
+  let sd = 0; for (let k = 0; k < N; k++) sd += (on[k] - mean) ** 2; sd = Math.sqrt(sd / N) || 1;
+  const nz = new Float32Array(N); for (let k = 0; k < N; k++) nz[k] = (on[k] - mean) / sd;
+  // 2) segue as batidas do começo ao fim (cada batida procura a anterior a ~1 tempo de distância)
+  const lo = Math.round(P * 0.75), hi = Math.round(P * 1.33), tight = 80;
+  const pen = new Float32Array(hi + 1);
+  for (let d = lo; d <= hi; d++) pen[d] = tight * Math.log(d / P) ** 2;
+  const score = new Float32Array(N), back = new Int32Array(N).fill(-1);
+  for (let t = 0; t < N; t++) {
+    let best = -1e9, arg = -1;
+    for (let d = lo; d <= hi && t - d >= 0; d++) { const v = score[t - d] - pen[d]; if (v > best) { best = v; arg = t - d; } }
+    if (arg >= 0) { score[t] = nz[t] + best; back[t] = arg; } else score[t] = nz[t];
+  }
+  let end = N - 1; for (let t = Math.max(0, N - hi); t < N; t++) if (score[t] > score[end]) end = t;
+  const bt = []; for (let t = end; t >= 0; t = back[t]) { bt.push(t); if (back[t] < 0) break; }
+  bt.reverse();
+  // posição exata de cada batida: o ataque mais forte a até 40 ms
+  let at = bt.map((t) => { let m = t; for (let d = -8; d <= 8; d++) if (on[t + d] > on[m]) m = t + d; return m; });
+  // trechos sem ritmo (intro só de pad, ponte sem bateria): refaz as batidas no andamento real dos vizinhos
+  {
+    const pk = (t) => { let m = 0; for (let d = -6; d <= 6; d++) { const v = on[t + d] || 0; if (v > m) m = v; } return m; };
+    const F0 = at.map(pk), sorted = [...F0].sort((x, y) => x - y);
+    const thr = (sorted[Math.floor(sorted.length * 0.9)] || 0) * 0.3;
+    const rhy0 = F0.map((v) => v > thr);
+    // ritmo de verdade = ataques seguidos; um ataque isolado (ex.: o "estalo" do início do arquivo) não conta
+    const rhy = rhy0.map((r, i) => { if (!r) return false; let c = 0; for (let j = i - 3; j <= i + 3; j++) if (j !== i && rhy0[j]) c++; return c >= 2; });
+    const idx = []; rhy.forEach((r, i) => { if (r) idx.push(i); });
+    if (idx.length > 8) {
+      const localInt = (i) => { // intervalo médio das batidas com ritmo perto de i
+        const near = idx.filter((j) => Math.abs(j - i) <= 12);
+        const ds = []; for (let k = 1; k < near.length; k++) if (near[k] === near[k - 1] + 1) ds.push(at[near[k]] - at[near[k - 1]]);
+        ds.sort((x, y) => x - y); return ds.length ? ds[Math.floor(ds.length / 2)] : P;
+      };
+      const out = [];
+      // antes do primeiro trecho com ritmo
+      const r0 = idx[0], int0 = localInt(r0);
+      for (let t = at[r0] - int0; t >= 0; t -= int0) out.unshift(Math.round(t)); // nunca cria batida falsa no 0:00
+      for (let k = 0; k < idx.length; k++) {
+        const i = idx[k]; out.push(at[i]);
+        const j = idx[k + 1]; if (j === undefined) break;
+        if (j > i + 1) { // buraco sem ritmo entre i e j: espaça por igual
+          const gap = at[j] - at[i], cnt = Math.max(1, Math.round(gap / ((localInt(i) + localInt(j)) / 2)));
+          for (let q = 1; q < cnt; q++) out.push(Math.round(at[i] + gap * q / cnt));
+        }
+      }
+      // depois do último trecho com ritmo
+      const rl = idx[idx.length - 1], intl = localInt(rl);
+      for (let t = at[rl] + intl; t < N; t += intl) out.push(Math.round(t));
+      at = out;
+    }
+  }
+  // 3) qual batida é o "1": o bumbo e o baixo caem no 1 (a caixa cai no 2 e no 4)
+  const peak = (arr, t) => { let m = 0; for (let d = -6; d <= 6; d++) { const v = arr[t + d] || 0; if (v > m) m = v; } return m; };
+  const L = at.map((t) => peak(low, t)), F = at.map((t) => peak(on, t)), C = at.map((t) => peak(clk, t));
+  // fase pela contagem a partir do "1º tempo" (desempate)
+  let i0 = 0; at.forEach((t, i) => { if (Math.abs(t * hop - off) < Math.abs(at[i0] * hop - off)) i0 = i; });
+  const offPh = ((i0 % beats) + beats) % beats;
+  const W = beats * 8; // decide a cada 8 compassos (aguenta pequenos tropeços no meio da música)
+  const phaseOf = new Int8Array(at.length);
+  let lastPh = offPh;
+  for (let w0 = 0; w0 < at.length; w0 += W) {
+    const sc = new Array(beats).fill(0), n = new Array(beats).fill(0);
+    let clickAcc = 0;
+    for (let i = Math.max(0, w0 - beats * 2); i < Math.min(at.length, w0 + W + beats * 2); i++) {
+      const ph = i % beats;
+      sc[ph] += L[i] * 2 + C[i] * 2; n[ph]++; clickAcc += C[i]; // graves (bumbo/baixo) e acento do click
+    }
+    const avg = sc.map((v, j) => v / Math.max(1, n[j]));
+    const order = [...avg.keys()].sort((x, y) => avg[y] - avg[x]);
+    let ph = order[0];
+    const total = avg.reduce((x, y) => x + Math.abs(y), 0);
+    if (total < 1e-3) ph = lastPh; // trecho sem ritmo: mantém a contagem
+    else if (ph !== lastPh) {
+      const half = beats % 2 === 0 && ph === (lastPh + beats / 2) % beats;
+      // trocar o 1 pelo 3 só com prova muito forte; tropeço de 1 tempo precisa de prova clara
+      if (half ? !(avg[ph] > avg[lastPh] * 2.5) : !(avg[ph] > avg[lastPh] * 1.25)) ph = lastPh;
+    }
+    for (let i = w0; i < Math.min(at.length, w0 + W); i++) phaseOf[i] = ph;
+    lastPh = ph;
+  }
+  const heads = [];
+  at.forEach((t, i) => { if (i % beats === phaseOf[i]) heads.push(t * hop); });
+  // antes da primeira batida seguida: completa para trás no mesmo andamento
+  const beatLen = 60 / bpm;
+  while (heads.length && heads[0] - beatLen * beats > -0.02) heads.unshift(heads[0] - beatLen * beats);
+  const out = heads.map((x) => Math.max(0, x));
+  gridCache.set(key, out);
+  if (gridCache.size > 12) gridCache.delete(gridCache.keys().next().value);
+  return out;
+}
+async function refineBar(song, t, lag = 0) {
   const r2 = (x) => Math.max(0, Math.round(x * 100) / 100);
-  if (!(bpm > 0)) return r2(t - lag);
-  const beat = 60 / bpm, bar = beat * beats, tt = t - lag;
-  const g = off + Math.round((tt - off) / bar) * bar; // pela conta (reserva)
-  if (tt < bar * 0.5) return r2(Math.max(0, g));
+  const bpm = +song.bpm, beats = +song.beats || 4, off = +song.clickOffset || 0;
+  const tt = t - lag;
   try {
-    const a = Math.max(0, tt - bar * 2.5), b = tt + bar * 2.5;
-    const c = await onsetCurve(song, a, b);
-    const val = (x) => { const i = Math.round((x - c.a) / c.hop); let m = 0; for (let j = i - 2; j <= i + 2; j++) if (c.on[j] > m) m = c.on[j]; return m; };
-    let tot = 0; for (const v of c.on) tot += v;
-    if (tot < 0.5) return r2(g);
-    // 1) onde caem as batidas aqui (fase local)
-    let ph = 0, phS = -1;
-    for (let d = 0; d < beat; d += 0.005) {
-      let sc = 0; for (let x = a + d; x < b; x += beat) sc += val(x);
-      if (sc > phS) { phS = sc; ph = a + d; }
+    const heads = await barHeads(song);
+    if (heads && heads.length) {
+      let best = heads[0]; for (const h of heads) if (Math.abs(h - tt) < Math.abs(best - tt)) best = h;
+      return r2(best);
     }
-    // 2) qual das batidas é a cabeça do compasso (a de ataque mais forte)
-    const acc = new Array(beats).fill(0), cnt = new Array(beats).fill(0);
-    for (let k = 0, x = ph; x < b; k++, x += beat) { acc[k % beats] += val(x); cnt[k % beats]++; }
-    const avg = acc.map((v, j) => v / Math.max(1, cnt[j]));
-    let jb = 0; avg.forEach((v, j) => { if (v > avg[jb]) jb = j; });
-    const mean = avg.reduce((x, y) => x + y, 0) / beats;
-    // sem acento claro: usa a cabeça que a conta indica
-    let first = ph + jb * beat;
-    if (!(avg[jb] > mean * 1.15)) {
-      const k0 = Math.round((g - ph) / beat); first = ph + k0 * beat;
-    }
-    // 3) a cabeça de compasso mais perto de onde você marcou
-    const n = Math.round((tt - first) / bar);
-    return r2(first + n * bar);
-  } catch (e) { console.warn('refineBar', e); return r2(g); }
+  } catch (e) { console.warn('pente fino', e); }
+  if (!(bpm > 0)) return r2(tt);
+  const bar = 60 / bpm * beats; // reserva: só a conta
+  return r2(off + Math.round((tt - off) / bar) * bar);
+}
+// próxima cabeça de compasso depois de "t" (para o pulo no fim do compasso)
+async function nextBarHead(song, t) {
+  try {
+    const heads = await barHeads(song);
+    if (heads) for (const h of heads) if (h > t + 0.05) return h;
+  } catch (e) { /* usa a conta */ }
+  return null;
 }
 function snapToBar(t, bpm, beats, off, lag = 0) {
   bpm = +bpm; beats = +beats || 4; off = +off || 0;
