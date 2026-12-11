@@ -167,3 +167,10 @@ button.tag{font:inherit;font-size:8.5px;letter-spacing:.08em}
 .ens-status{text-align:center;font-size:15px;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:10px;margin:12px 0 8px}
 #ens-parts .mk{min-height:46px}
 @media (max-width:400px){.tab{margin-right:10px;font-size:14px}}
+
+/* fader: a faixa inteira do canal é a área de toque */
+.vbody{touch-action:pan-x;cursor:ns-resize}
+.vbody .vfader{pointer-events:none}
+.vstrip .db{padding:3px 6px;cursor:pointer;-webkit-user-select:none;user-select:none}
+.knob.pan::after{background:#9aab45}
+#mix-fone-comum{min-height:28px;padding:3px 10px;font-size:11px}
