@@ -279,8 +279,35 @@ $('#padmix').addEventListener('input', (e) => {
   }
   savePadSoon();
 });
+// segurar um ícone (meio segundo) desliga aquele efeito; tocar continua abrindo o controle
+let piHold = null, piHeld = false;
+function piOff(b) {
+  const i = +b.closest('.pch').dataset.i, cfg = S.padLayers[i];
+  if (b.dataset.p) {
+    const k = b.dataset.p; cfg[k] = PARAM[k].def;
+    if (padOpen[i] === k) padOpen[i] = null;
+    if (Pad.layers.length) Pad.applyLayer(i);
+    toast(`${PAD_CHANNELS[i]}: ${PARAM[k].label} desligado`);
+  } else if (b.dataset.t === 'pulse') {
+    cfg.pulse = 0; if (Pad.layers.length) Pad.syncPulse(i);
+    toast(`${PAD_CHANNELS[i]}: sem pulsar`);
+  } else if (b.dataset.t === 'auto') {
+    cfg.auto = false; if (Pad.layers.length) Pad.applyLayer(i);
+    toast(`${PAD_CHANNELS[i]}: filtro manual`);
+  }
+  if (navigator.vibrate) navigator.vibrate(20);
+  refreshPch(i); saveS();
+}
+$('#padmix').addEventListener('pointerdown', (e) => {
+  const b = e.target.closest('.pi'); if (!b) return;
+  piHeld = false; clearTimeout(piHold);
+  piHold = setTimeout(() => { piHeld = true; piOff(b); }, 550);
+});
+['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => $('#padmix').addEventListener(ev, () => clearTimeout(piHold)));
+$('#padmix').addEventListener('contextmenu', (e) => { if (e.target.closest('.pi')) e.preventDefault(); });
 $('#padmix').addEventListener('click', (e) => {
   const b = e.target.closest('.pi'); if (!b) return;
+  if (piHeld) { piHeld = false; return; } // foi um "segurar": já desligou
   const i = +b.closest('.pch').dataset.i, cfg = S.padLayers[i];
   if (b.dataset.p) { padOpen[i] = padOpen[i] === b.dataset.p ? null : b.dataset.p; refreshPch(i); return; }
   if (b.dataset.t === 'pulse') {

@@ -139,3 +139,5 @@ button.tag{font:inherit;font-size:8.5px;letter-spacing:.08em}
 }
 .tbtn svg.ico{fill:none;width:26px;height:26px}
 .tbtn.play svg.ico{width:30px;height:30px}
+
+.pi{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
