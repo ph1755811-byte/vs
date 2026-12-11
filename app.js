@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.4.1';
+const APP_VERSION = '2.5.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -1783,7 +1783,7 @@ $('#ed-scan').addEventListener('click', async () => {
 });
 
 function releaseDraftPlayback(unload) {
-  if (typeof EV !== 'undefined') EV.setMarkMode(false);
+  if (typeof EV !== 'undefined') { EV.setMarkMode(false); if (EV.full) EV.setFull(false); }
   if (draft && E.song && E.song.id === draft.id) {
     if (E.playing) E.stop();
     if (unload) { E.song = null; E.duration = 0; E.send({ type: 'load', tracks: [], duration: 0 }); }

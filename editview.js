@@ -18,6 +18,17 @@ const EV = {
     $('#ed-zoom-in').addEventListener('click', () => this.zoom(0.5));
     $('#ed-zoom-out').addEventListener('click', () => this.zoom(2));
     $('#ed-zoom-all').addEventListener('click', () => { this.v0 = 0; this.vd = this.dur; this.draw(); });
+    $('#ed-full').addEventListener('click', () => this.setFull(true));
+    $('#ed-full-close').addEventListener('click', () => this.setFull(false));
+    window.addEventListener('orientationchange', () => setTimeout(() => { if (draft) this.draw(); }, 300));
+  },
+  // tela cheia: as faixas ocupam a tela toda (bom com o celular deitado)
+  full: false,
+  setFull(on) {
+    this.full = on;
+    document.querySelector('.ed-view').classList.toggle('ed-full', on);
+    document.body.classList.toggle('noscroll', on);
+    this.draw();
   },
   // tempo ↔ posição na tela, levando o zoom em conta
   tx(t) { return (t - this.v0) / this.vd * this.w; },
@@ -62,9 +73,21 @@ const EV = {
     if (!this.cv || !draft) return;
     const w = this.cv.clientWidth; if (!w) return;
     this.rows = draft.tracks.map((t) => t);
-    const h = this.bandH + Math.max(1, this.rows.length) * this.rowH + 2;
+    const n = Math.max(1, this.rows.length);
+    let h;
+    if (this.full) {
+      // usa toda a altura que sobra: faixas altas, faixa das partes maior (alça mais fácil de pegar)
+      this.cv.style.height = '';
+      const avail = Math.max(160, this.cv.clientHeight || (window.innerHeight - 120));
+      this.bandH = 44;
+      this.rowH = Math.max(34, Math.min(160, Math.floor((avail - this.bandH - 2) / n)));
+      h = avail;
+    } else {
+      this.bandH = 34; this.rowH = 34;
+      h = this.bandH + n * this.rowH + 2;
+    }
     const dpr = window.devicePixelRatio || 1;
-    this.cv.style.height = h + 'px';
+    if (!this.full) this.cv.style.height = h + 'px';
     this.cv.width = Math.round(w * dpr); this.cv.height = Math.round(h * dpr);
     this.w = w; this.h = h; this.dpr = dpr;
     const c = this.cv.getContext('2d');

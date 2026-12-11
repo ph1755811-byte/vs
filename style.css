@@ -355,3 +355,15 @@ button{touch-action:manipulation;-webkit-user-select:none;user-select:none}
 .update-bar{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:200;padding:12px;border-radius:10px;background:#e0b44c;color:#1a1400;font-weight:700;border:0;box-shadow:0 6px 20px #0008}
 
 .ed-zoom{gap:6px;align-items:center;margin-bottom:6px;flex-wrap:wrap}
+
+/* faixas do editor em tela cheia */
+#ed-full-close{display:none}
+.ed-view.ed-full{position:fixed;inset:0;z-index:30;margin:0;background:#0d0c09;display:flex;flex-direction:column;gap:6px;
+  padding:calc(env(safe-area-inset-top) + 6px) calc(env(safe-area-inset-right) + 8px) calc(env(safe-area-inset-bottom) + 6px) calc(env(safe-area-inset-left) + 8px)}
+.ed-view.ed-full #ed-full{display:none}
+.ed-view.ed-full #ed-full-close{display:inline-block}
+.ed-view.ed-full .ed-zoom,.ed-view.ed-full .row{margin:0}
+.ed-view.ed-full .ed-zoom .hint{display:none}
+.ed-view.ed-full #ed-cursor{margin:0;font-size:12px}
+.ed-view.ed-full #ed-canvas{flex:1 1 0;min-height:0;height:auto;border-radius:6px}
+body.noscroll{overflow:hidden}
