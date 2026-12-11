@@ -287,15 +287,11 @@ function piOff(b) {
     const k = b.dataset.p; cfg[k] = PARAM[k].def;
     if (padOpen[i] === k) padOpen[i] = null;
     if (Pad.layers.length) Pad.applyLayer(i);
-    toast(`${PAD_CHANNELS[i]}: ${PARAM[k].label} desligado`);
   } else if (b.dataset.t === 'pulse') {
     cfg.pulse = 0; if (Pad.layers.length) Pad.syncPulse(i);
-    toast(`${PAD_CHANNELS[i]}: sem pulsar`);
   } else if (b.dataset.t === 'auto') {
     cfg.auto = false; if (Pad.layers.length) Pad.applyLayer(i);
-    toast(`${PAD_CHANNELS[i]}: filtro manual`);
   }
-  if (navigator.vibrate) navigator.vibrate(20);
   refreshPch(i); saveS();
 }
 $('#padmix').addEventListener('pointerdown', (e) => {

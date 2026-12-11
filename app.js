@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.6.1';
+const APP_VERSION = '2.6.2';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
