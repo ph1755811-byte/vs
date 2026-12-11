@@ -291,8 +291,7 @@ $('#ed-sheet').addEventListener('click', (e) => {
     draft.markers[EV.sheetIndex].name = name;
     draft.markers[EV.sheetIndex].auto = false;
   } else {
-    draft.markers = draft.markers.filter((m) => Math.abs(m.t - EV.sheetTime) > 0.3);
-    draft.markers.push({ name, t: EV.sheetTime, auto: false, fixed: true });
+    placeMarker(draft, name, EV.sheetTime, 0.3, { fixed: true });
   }
   EV.closeSheet();
   renderDraftMarkers();
@@ -315,8 +314,7 @@ $('#ed-sheet-custom').addEventListener('click', () => {
   if (!name) return;
   if (cur) { cur.name = name; cur.auto = false; }
   else {
-    draft.markers = draft.markers.filter((m) => Math.abs(m.t - EV.sheetTime) > 0.3);
-    draft.markers.push({ name, t: EV.sheetTime, auto: false, fixed: true });
+    placeMarker(draft, name, EV.sheetTime, 0.3, { fixed: true });
   }
   EV.closeSheet(); renderDraftMarkers(); toast(`${name} em ${fmt(EV.sheetTime)}`);
 });

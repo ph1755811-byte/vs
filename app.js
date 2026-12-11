@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.6.4';
+const APP_VERSION = '2.7.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -208,11 +208,12 @@ const E = {
     if (m.type === 'pos') {
       this.pos = m.pos; this.playing = m.playing;
       this.peaks = m.peaks; this.clickPeak = m.click; this.cuePeak = m.cue; this.outPeaks = m.out;
-      if (this.playing) Guide.tick();
+      if (this.playing) { Arr.tick(); Guide.tick(); if (typeof Ensaio !== 'undefined') Ensaio.tick(); }
     } else if (m.type === 'jumped') {
       this.pos = m.to; Jump.done();
     } else if (m.type === 'stopped') {
       this.playing = false; this.pos = m.pos; Jump.clear(true); Guide.reset();
+      if (m.reason !== 'pause') Arr.idx = 0;
       if (m.reason === 'stop' || m.reason === 'ended' || m.reason === 'fade') { this.setLoop(null); }
       if (m.reason === 'ended' || m.reason === 'fade') onSongEnded();
     }
@@ -222,6 +223,7 @@ const E = {
     await this.init();
     // solta o áudio da música anterior ANTES de ler a nova (senão a memória dobra e o iPhone pode fechar o app)
     this.send({ type: 'load', tracks: [], duration: 0 });
+    Jump.clear(true); Guide.reset(); Arr.idx = 0; Arr.fading = false; Arr.preview = false;
     const tracks = [], transfer = [];
     let dur = 0;
     for (const t of song.tracks) {
@@ -244,6 +246,10 @@ const E = {
     if (this.ctx.state !== 'running') await this.ctx.resume();
     if (!this.song) { toast('Escolha uma música primeiro'); return; }
     const s = this.song;
+    const its = Arr.items();
+    if (its && this.loop) { /* ensaio/repetir: toca o trecho como está */ }
+    else if (its && this.pos <= 0.05) { Arr.idx = 0; Arr.fading = false; this.pos = its[0].a; if (its[0].a > 0.05) this.send({ type: 'seek', pos: this.pos }); }
+    else if (its) Arr.resync(its, this.pos);
     let from = this.pos, countEnd = -1e9;
     const bars = S.countMode === 'auto' ? (+s.countIn || 0) : +S.countMode;
     if (from <= 0.05 && bars > 0 && s.bpm > 0) {
@@ -260,12 +266,15 @@ const E = {
     Wake.on();
   },
   pause() { this.send({ type: 'pause' }); },
-  stop() { this.send({ type: 'stop' }); this.setLoop(null); this.pos = 0; this.playing = false; },
+  stop() { this.send({ type: 'stop' }); this.setLoop(null); this.pos = 0; this.playing = false; Arr.idx = 0; Arr.fading = false; Jump.clear(true); Guide.reset(); renderJumpQueue(); },
   seek(t) { this.pos = Math.max(0, Math.min(t, this.duration)); Jump.clear(true); Guide.reset(); this.send({ type: 'seek', pos: this.pos }); if (this.playing) setTimeout(() => Pad.syncAllPulses(), 80); },
   fade(secs) { this.send({ type: 'fade', secs }); },
   panic() { this.send({ type: 'panic' }); Pad.stop(0.15); renderPad(); },
   setRate(r) { this.rate = r; this.send({ type: 'rate', r }); if (typeof Pad !== 'undefined' && Pad.layers.length) Pad.syncAllPulses(); },
-  setLoop(l) { this.loop = l; this.send({ type: 'loop', loop: l }); updateLoopBtn(); },
+  setLoop(l) {
+    if (l && Jump.q && Jump.q.auto) Jump.clear(); // repetir manda: tira o pulo automático do arranjo
+    this.loop = l; this.send({ type: 'loop', loop: l }); updateLoopBtn();
+  },
 };
 
 function applyRouting(onlyEngine) {
@@ -746,6 +755,7 @@ function showView(v) {
   if (v === 'setlists') renderSetlists();
   if (v === 'ajustes') renderAjustes();
   if (v === 'click' && typeof renderMetro === 'function') renderMetro();
+  if (v === 'ensaio' && typeof renderEnsaio === 'function') renderEnsaio();
   window.scrollTo(0, 0);
 }
 document.querySelectorAll('.tab, #btn-settings').forEach((b) => b.addEventListener('click', () => showView(b.dataset.view)));
@@ -761,6 +771,7 @@ function activeList() {
 let nextOverride = null;
 function nextSong() {
   const list = activeList();
+  if (nextOverride && E.song && nextOverride === E.song.id) nextOverride = null; // a escolhida já está tocando
   if (nextOverride) { const o = list.find((x) => x.id === nextOverride); if (o) return o; nextOverride = null; }
   const i = E.song ? list.findIndex((x) => x.id === E.song.id) : -1;
   return list[i + 1] || null;
@@ -781,6 +792,8 @@ function renderPalco() {
       E.rate !== 1 ? box('VEL', Math.round(E.rate * 100) + '%', 'warnbox') : ''].join('')
     : '';
   $('#now-notes').textContent = s && s.notes ? s.notes : '';
+  const vs = s && (s.arrs || []).length ? [{ id: '', name: 'Original' }, ...s.arrs] : [];
+  $('#arr-pills').innerHTML = vs.map((v) => `<button class="vpill ${(s.arrSel || '') === v.id ? 'on' : ''}" data-v="${v.id}">${esc(v.name)}</button>`).join('');
   const nx = s ? nextSong() : (list[0] || null);
   $('#next-card').querySelector('.nx-l').textContent = s ? (nextOverride ? 'Próxima (escolhida)' : 'Próxima') : 'Primeira';
   $('#next-name').textContent = nx ? nx.name : (list.length ? 'Fim da setlist' : 'Cadastre na aba Músicas');
@@ -795,6 +808,12 @@ function renderPalco() {
 
 function renderMarkers() {
   const s = E.song;
+  const its = Arr.items();
+  if (its) {
+    $('#marker-list').innerHTML = its.map((it, i) => `<button class="mk" data-t="${it.a}" data-i="${i}" style="--c:${secColor(it.name)}"><b>${esc(it.name)}</b><small>${fmt(it.a)}</small></button>`).join('');
+    uiLoop.lastSec = null; TV.dirty = true; renderJumpQueue(); renderArrCur();
+    return;
+  }
   const mk = s ? [...(s.markers || [])].sort((a, b) => a.t - b.t) : [];
   $('#marker-list').innerHTML = mk.length
     ? mk.map((m) => `<button class="mk" data-t="${m.t}" style="--c:${secColor(m.name)}"><b>${esc(m.name)}</b><small>${fmt(m.t)}</small></button>`).join('')
@@ -1013,14 +1032,80 @@ const Guide = {
 
 /* ====================== pular para outra parte no tempo certo ====================== */
 const JUMP_LABEL = { section: 'no fim da parte', bar: 'no fim do compasso', now: 'agora' };
+/* ====================== arranjo (versões da música) ======================
+   song.arrs = [{id, name, items:[markerId...]}] · song.arrSel = id da versão escolhida ('' = original) */
+function ensureMarkerIds(s) {
+  let changed = false;
+  for (const m of s.markers || []) if (!m.id) { m.id = 'm' + Math.random().toString(36).slice(2, 9); changed = true; }
+  return changed;
+}
+// marca (ou remarca) uma parte mantendo a identidade dela; se dividir uma parte, as versões ganham a nova junto
+function placeMarker(song, name, t, tol, extra = {}) {
+  song.markers = song.markers || [];
+  ensureMarkerIds(song);
+  const near = song.markers.filter((m) => Math.abs(m.t - t) <= tol);
+  if (near.length) {
+    const keep = near[0];
+    song.markers = song.markers.filter((m) => m === keep || !near.includes(m));
+    Object.assign(keep, { name, t, auto: false }, extra);
+    return keep;
+  }
+  const prev = [...song.markers].sort((a, b) => a.t - b.t).filter((m) => m.t < t).pop();
+  const m = { id: 'm' + Math.random().toString(36).slice(2, 9), name, t, auto: false, ...extra };
+  song.markers.push(m);
+  if (prev) for (const a of song.arrs || []) a.items = a.items.flatMap((x) => (x === prev.id ? [x, m.id] : [x]));
+  return m;
+}
+function sectionList(s, dur) {
+  ensureMarkerIds(s);
+  const mk = [...(s.markers || [])].sort((a, b) => a.t - b.t);
+  return mk.map((m, i) => ({ id: m.id, name: m.name, a: m.t, b: i + 1 < mk.length ? mk[i + 1].t : dur }));
+}
+const Arr = {
+  idx: 0,
+  // partes da versão escolhida, na ordem (null = original)
+  preview: false, // tocando o arranjo pelo editor
+  items(s = E.song, dur = E.duration) {
+    if (!s || !s.arrSel) return null;
+    if (typeof draft !== 'undefined' && s === draft && !this.preview) return null; // no editor, segue a versão só ao ouvir o arranjo
+    const a = (s.arrs || []).find((x) => x.id === s.arrSel); if (!a) return null;
+    const secs = sectionList(s, dur);
+    const out = a.items.map((id) => secs.find((q) => q.id === id)).filter(Boolean);
+    return out.length ? out : null;
+  },
+  // em qual item estamos (há partes repetidas: prefere a partir do atual)
+  resync(items, pos) {
+    const inIt = (it) => pos >= it.a - 0.05 && pos < it.b - 0.01;
+    if (items[this.idx] && inIt(items[this.idx])) return;
+    for (let k = this.idx; k < items.length; k++) if (inIt(items[k])) { this.idx = k; return; }
+    for (let k = 0; k < items.length; k++) if (inIt(items[k])) { this.idx = k; return; }
+  },
+  // chamado ~a cada 20 ms tocando: agenda o próximo pulo do arranjo
+  tick() {
+    const items = this.items(); if (!items || E.loop) return;
+    const pos = E.pos;
+    if (Jump.q && !Jump.q.auto) return; // pulo escolhido na mão tem prioridade
+    let cur = items[this.idx];
+    if (!cur || pos < cur.a - 0.05 || pos > cur.b + 0.05) { if (!Jump.q) this.resync(items, pos); cur = items[this.idx]; if (!cur) return; }
+    const next = items[this.idx + 1];
+    const contiguous = next && Math.abs(next.a - cur.b) < 0.02;
+    if (contiguous && pos >= cur.b) { this.idx++; renderArrCur(); return; } // seguiu sozinho para a próxima
+    if (Jump.q) return;
+    if (pos < cur.a - 0.05 || pos >= cur.b - 0.02) return; // fora de um item da versão: não agenda nada no passado
+    if (next && !contiguous) Jump.setAuto(cur.b, next.a, next.name, this.idx + 1);
+    else if (!next && cur.b < E.duration - 0.1 && !this.fading && pos >= cur.b - 0.6) { this.fading = true; E.fade(0.6); } // acabou a versão: fade curto
+  },
+};
 const Jump = {
-  q: null, // {at, to, name}
+  q: null, // {at, to, name, idx?, auto?}
   // calcula quando pular a partir de agora
   when(mode) {
     const s = E.song, pos = E.pos;
     if (mode === 'now') return pos + 0.03;
     if (mode === 'section') {
-      // no fim da parte que está tocando (= início da próxima marcação)
+      // no fim da parte que está tocando (= início da próxima marcação, ou do item do arranjo)
+      const its = Arr.items();
+      if (its && its[Arr.idx] && its[Arr.idx].b > pos + 0.02) return Math.min(its[Arr.idx].b, E.duration - 0.02);
       const sec = currentSection();
       if (sec && sec.b > pos + 0.02) return Math.min(sec.b, E.duration - 0.02);
     }
@@ -1028,8 +1113,14 @@ const Jump = {
     const bar = 60 / s.bpm * (+s.beats || 4), off = +s.clickOffset || 0;
     return off + Math.ceil((pos - off + 0.02) / bar) * bar;
   },
-  async set(to, name) {
-    if (this.q && Math.abs(this.q.to - to) < 0.01) { this.clear(); toast('Pulo cancelado'); return; }
+  setAuto(at, to, name, idx) {
+    const s = E.song, bar = s && s.bpm > 0 ? 60 / s.bpm * (+s.beats || 4) : 0;
+    this.q = { at, to, name, idx, auto: true, cueAt: Math.max(at - bar, E.pos + 0.08) };
+    E.send({ type: 'jump', jump: { at, to } });
+    Guide.reset(); renderJumpQueue();
+  },
+  async set(to, name, idx) {
+    if (this.q && !this.q.auto && Math.abs(this.q.to - to) < 0.01 && (idx === undefined || this.q.idx === idx)) { this.clear(); toast('Pulo cancelado'); return; }
     let at = this.when(S.jumpMode);
     // no fim do compasso: acerta a virada pelo áudio (o BPM pode não ser exato)
     if (S.jumpMode === 'bar' && E.song && E.song.bpm > 0) {
@@ -1039,7 +1130,7 @@ const Jump = {
       if (!E.playing) return;
     }
     const s = E.song, bar = s && s.bpm > 0 ? 60 / s.bpm * (+s.beats || 4) : 0;
-    this.q = { at, to, name, cueAt: Math.max(at - bar, E.pos + 0.08) }; // aviso falado 1 compasso antes (ou já)
+    this.q = { at, to, name, idx, cueAt: Math.max(at - bar, E.pos + 0.08) }; // aviso falado 1 compasso antes (ou já)
     E.send({ type: 'jump', jump: { at, to } });
     Guide.reset(); // refaz os avisos levando o pulo em conta
     renderJumpQueue();
@@ -1055,14 +1146,27 @@ const Jump = {
     renderJumpQueue();
   },
   done() {
+    const idx = this.q ? this.q.idx : undefined;
     this.q = null; Guide.reset(); renderJumpQueue();
+    if (idx !== undefined) { Arr.idx = idx; renderArrCur(); }
     if (E.loop) { const sec = currentSection(); if (sec) E.setLoop({ a: sec.a, b: sec.b }); }
     if (typeof Pad !== 'undefined') setTimeout(() => Pad.syncAllPulses(), 30);
   },
 };
 function renderJumpQueue() {
-  const q = Jump.q;
-  document.querySelectorAll('#marker-list .mk').forEach((b) => b.classList.toggle('queued', !!q && Math.abs(+b.dataset.t - q.to) < 0.01));
+  const q = Jump.q && !Jump.q.auto ? Jump.q : null; // o pulo automático do arranjo não pisca
+  document.querySelectorAll('#marker-list .mk').forEach((b) => b.classList.toggle('queued', !!q &&
+    (q.idx !== undefined && b.dataset.i !== undefined ? +b.dataset.i === q.idx : Math.abs(+b.dataset.t - q.to) < 0.01)));
+}
+// arranjo: destaca a parte atual e a próxima
+function renderArrCur() {
+  if (!Arr.items()) return;
+  document.querySelectorAll('#marker-list .mk').forEach((b) => {
+    b.classList.toggle('cur', +b.dataset.i === Arr.idx);
+    b.classList.toggle('nxt', E.playing && +b.dataset.i === Arr.idx + 1);
+  });
+  const it = Arr.items()[Arr.idx];
+  if (it) $('#sec-now').textContent = `${it.name} · ${Arr.idx + 1} de ${Arr.items().length}`;
 }
 
 function currentSection() {
@@ -1179,8 +1283,16 @@ function onFader(id, val) {
   applyGains();
 }
 
-async function loadSong(song, index) {
-  if (!song) return null;
+let loadChain = Promise.resolve(), loadTarget = null;
+function loadSong(song, index) {
+  if (!song) return Promise.resolve(null);
+  loadTarget = song; // o próximo "próxima/anterior" conta a partir desta
+  const p = loadChain.then(() => loadSongNow(song, index));
+  loadChain = p.catch(() => null);
+  return p;
+}
+async function loadSongNow(song, index) {
+  if (loadTarget && loadTarget !== song) return null; // já pediram outra música: pula esta
   loading(true, 'Carregando ' + song.name + '...');
   try {
     await E.load(song);
@@ -1196,6 +1308,9 @@ async function loadSong(song, index) {
   } catch (e) {
     console.error(e); toast('Erro ao carregar: ' + e.message, 5000);
   } finally { loading(false); }
+  if (loadTarget === song) loadTarget = null;
+  // prepara a análise dos compassos com a música parada (para o "Marcar parte" e o pulo no compasso)
+  setTimeout(() => { if (E.song === song && !E.playing) barHeads(song).catch(() => {}); }, 2500);
   renderPalco();
   return song;
 }
@@ -1208,7 +1323,8 @@ function armButton(btn) {
 function gotoSong(delta, force) {
   const list = activeList();
   if (!list.length) { toast('Nenhuma música no setlist'); return null; }
-  const cur = E.song ? list.findIndex((s) => s.id === E.song.id) : -1;
+  const base = loadTarget || E.song;
+  const cur = base ? list.findIndex((s) => s.id === base.id) : -1;
   const target = cur < 0 ? 0 : cur + delta;
   if (!(delta > 0 && nextOverride) && (target < 0 || target >= list.length)) { toast(delta > 0 ? 'Fim do setlist' : 'Início do setlist'); return null; }
   if (E.playing && !force) {
@@ -1226,7 +1342,7 @@ function gotoSong(delta, force) {
     const o = nextSong(); nextOverride = null;
     if (o) return loadSong(o, list.indexOf(o));
   }
-  let i = E.song ? list.findIndex((s) => s.id === E.song.id) : -1;
+  let i = base ? list.findIndex((s) => s.id === base.id) : -1;
   i = i < 0 ? 0 : i + delta;
   if (i < 0 || i >= list.length) { toast(delta > 0 ? 'Fim do setlist' : 'Início do setlist'); return null; }
   return loadSong(list[i], i);
@@ -1241,7 +1357,14 @@ function onSongEnded() {
 // eventos do palco
 $('#end-mode').addEventListener('change', (e) => { S.endMode = e.target.value; saveS(); });
 // escolher setlist / escolher a próxima música (janela com lista)
-let pickMode = null;
+let pickMode = null, pickFn = null;
+// lista genérica para escolher um item (usada pelo arranjo)
+function openPickList(title, rows, fn) {
+  pickMode = 'fn'; pickFn = fn;
+  $('#pick-title').innerHTML = `<b>${esc(title)}</b>`;
+  $('#pick-list').innerHTML = rows.map((r) => `<button class="pick" data-id="${esc(r.id)}"><span>${esc(r.label)}</span><small class="mono">${esc(r.meta || '')}</small></button>`).join('');
+  $('#pick-sheet').classList.remove('hidden');
+}
 function openPick(mode) {
   pickMode = mode;
   if (mode === 'set') {
@@ -1261,6 +1384,15 @@ function openPick(mode) {
   $('#pick-sheet').classList.remove('hidden');
 }
 $('#set-pick').addEventListener('click', () => openPick('set'));
+// versão do arranjo no Palco
+$('#arr-pills').addEventListener('click', (e) => {
+  const b = e.target.closest('.vpill'); if (!b || !E.song) return;
+  if ((E.song.arrSel || '') === b.dataset.v) return;
+  E.song.arrSel = b.dataset.v; saveSongSoon(E.song);
+  Jump.clear(); Arr.idx = 0;
+  if (E.playing) { const its = Arr.items(); if (its) Arr.resync(its, E.pos); }
+  renderPalco();
+});
 $('#next-card').addEventListener('click', () => {
   if (!E.song) { const l = activeList(); if (l[0]) loadSong(l[0], 0); return; }
   openPick('next');
@@ -1269,6 +1401,7 @@ $('#pick-cancel').addEventListener('click', () => $('#pick-sheet').classList.add
 $('#pick-sheet').addEventListener('click', (e) => {
   if (e.target.id === 'pick-sheet') { $('#pick-sheet').classList.add('hidden'); return; }
   const b = e.target.closest('.pick'); if (!b || b.disabled) return;
+  if (pickMode === 'fn') { const f = pickFn; pickFn = null; $('#pick-sheet').classList.add('hidden'); if (f) f(b.dataset.id); return; }
   if (pickMode === 'set') { S.activeSetlist = b.dataset.id; saveS(); nextOverride = null; }
   else {
     const list = activeList(), i = E.song ? list.findIndex((x) => x.id === E.song.id) : -1;
@@ -1306,8 +1439,10 @@ $('#marker-list').addEventListener('contextmenu', (e) => e.preventDefault());
 $('#marker-list').addEventListener('click', (e) => {
   const b = e.target.closest('.mk'); if (!b) return;
   if (mkHeld) { mkHeld = false; return; } // foi um "segurar", não um toque
-  if (E.playing && S.jumpMode !== 'now') { Jump.set(+b.dataset.t, b.querySelector('b').textContent); return; }
+  const idx = b.dataset.i !== undefined ? +b.dataset.i : undefined;
+  if (E.playing && S.jumpMode !== 'now') { Jump.set(+b.dataset.t, b.querySelector('b').textContent, idx); return; }
   E.seek(+b.dataset.t);
+  if (idx !== undefined) { Arr.idx = idx; renderArrCur(); }
   if (E.loop) { const sec = currentSection(); if (sec) E.setLoop({ a: sec.a, b: sec.b }); }
 });
 const PART_NAMES = ['INTRO', 'VERSO A', 'VERSO B', 'PRÉ-REFRÃO', 'REFRÃO', 'PONTE', 'FINAL'];
@@ -1363,6 +1498,7 @@ async function barHeads(song) {
   if (!(bpm > 0)) return null;
   const key = [song.id, bpm, beats, off, (song.tracks || []).map((t) => t.id).join(',')].join('|');
   if (gridCache.has(key)) return gridCache.get(key);
+  if (E.playing && E.song && E.song.id === song.id) return null; // nunca lê o áudio inteiro com a música tocando (memória)
   const hop = 0.005, P = (60 / bpm) / hop; // quadros por tempo
   // 1) curvas de ataque da música inteira: geral e só dos graves (bumbo + baixo)
   const parts = [];
@@ -1542,8 +1678,7 @@ function setPartName(name) {
   const m = E.song.markers.find((x) => Math.abs(x.t - sheetTime) < 0.05);
   if (sheetMode === 'rename' && m) { m.name = name; m.auto = false; }
   else {
-    E.song.markers = E.song.markers.filter((x) => Math.abs(x.t - sheetTime) > 0.5);
-    E.song.markers.push({ name, t: sheetTime, auto: false, fixed: true });
+    placeMarker(E.song, name, sheetTime, 0.5, { fixed: true });
   }
   saveSongSoon(E.song); renderMarkers();
   $('#sheet').classList.add('hidden');
@@ -1574,7 +1709,8 @@ $('#sheet').addEventListener('click', (e) => {
 function toggleLoop() {
   if (!E.song) return;
   if (E.loop) { E.setLoop(null); return; }
-  const sec = currentSection();
+  const its = Arr.items();
+  const sec = its && its[Arr.idx] ? its[Arr.idx] : currentSection();
   if (!sec || sec.b - sec.a < 0.5) return toast('Marque as seções da música primeiro');
   E.setLoop({ a: sec.a, b: sec.b });
   toast('Repetindo: ' + sec.name);
@@ -1691,7 +1827,8 @@ function uiLoop() {
     pb.classList.toggle('playing', E.playing);
     $('#play-label').textContent = E.playing ? 'Pausar' : 'Tocar';
   }
-  const sec = currentSection();
+  const sec = Arr.items() ? null : currentSection();
+  if (Arr.items() && uiLoop.lastArr !== Arr.idx + (E.playing ? 1000 : 0)) { uiLoop.lastArr = Arr.idx + (E.playing ? 1000 : 0); renderArrCur(); }
   if (sec && sec.a !== uiLoop.lastSec) {
     uiLoop.lastSec = sec.a;
     document.querySelectorAll('#marker-list .mk').forEach((b) => b.classList.toggle('cur', +b.dataset.t === sec.a && sec.name !== 'Início'));
@@ -1780,6 +1917,7 @@ function renderDraftMarkers() {
     ? mk.map((m, i) => `<div class="item" data-i="${i}"><input type="text" class="grow mk-name" value="${esc(m.name)}"><input type="text" class="w80 mk-time" value="${fmt(m.t)}${(m.t % 1) ? '.' + String(Math.round((m.t % 1) * 100)).padStart(2, '0') : ''}"><button class="mk-del danger">✕</button></div>`).join('')
     : '<p class="hint">Nenhuma seção. Você também pode marcar durante a música, no Palco.</p>';
   if (typeof EV !== 'undefined') EV.draw();
+  if (typeof renderArrEd === 'function') renderArrEd();
 }
 $('#ed-tracks').addEventListener('input', (e) => {
   const it = e.target.closest('.item'); if (!it) return;
@@ -1816,7 +1954,7 @@ $('#ed-mk-add').addEventListener('click', () => {
   const name = $('#ed-mk-name').value.trim() || 'Seção';
   const t = parseTime($('#ed-mk-time').value);
   if (!isFinite(t)) return toast('Tempo inválido. Use o formato 1:23');
-  draft.markers.push({ name, t });
+  placeMarker(draft, name, t, 0.05);
   $('#ed-mk-name').value = ''; $('#ed-mk-time').value = '';
   renderDraftMarkers();
 });
@@ -2202,16 +2340,21 @@ async function restorePlace() {
   let p = null;
   try { p = JSON.parse(localStorage.getItem('meu-vs.place') || 'null'); } catch (e) { /* ok */ }
   if (!p || !p.id || Date.now() - p.at > 12 * 3600e3) return;
+  // se o app fechou da última vez justo ao reabrir esta música, não tenta de novo (evita ficar fechando em ciclo)
+  if (localStorage.getItem('meu-vs.restoring')) { localStorage.removeItem('meu-vs.restoring'); return; }
   const song = songById(p.id); if (!song) return;
   const list = activeList();
-  await loadSong(song, list.findIndex((x) => x.id === song.id));
-  if (p.pos > 1) E.seek(p.pos);
+  localStorage.setItem('meu-vs.restoring', '1');
+  try { await loadSong(song, list.findIndex((x) => x.id === song.id)); }
+  finally { localStorage.removeItem('meu-vs.restoring'); }
+  if (p.pos > 1 && E.song && E.song.id === p.id && !E.playing) E.seek(p.pos);
 }
 
 /* ====================== início ====================== */
 // ativa o áudio no primeiro toque (o iPhone exige um toque do usuário)
 document.addEventListener('pointerdown', function first() {
   document.removeEventListener('pointerdown', first, true);
+  if (E.ctx) E.ctx.resume().catch(() => {}); // ainda dentro do toque (o iPhone exige)
   E.init().then(() => E.ctx.resume()).catch(() => {});
   Wake.on();
 }, true);

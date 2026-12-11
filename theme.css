@@ -141,3 +141,29 @@ button.tag{font:inherit;font-size:8.5px;letter-spacing:.08em}
 .tbtn.play svg.ico{width:30px;height:30px}
 
 .pi{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+
+/* versões do arranjo */
+.arr-pills{display:flex;justify-content:center;gap:5px;margin-top:8px;flex-wrap:wrap}
+.arr-pills:empty{display:none}
+.vpill{min-height:30px;padding:4px 12px;font-size:12px;border-radius:5px;background:transparent;border:1px solid var(--line);color:var(--muted)}
+.vpill.on{border-color:var(--accent);color:var(--text);background:#1b1e10}
+.sec-grid .mk.nxt{outline:2px dashed var(--text);outline-offset:-3px}
+/* editor: arranjo */
+.arr-ed{margin-top:14px;border-top:1px solid var(--line);padding-top:12px}
+.arr-tabs{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:10px}
+.arr-tabs .add-v{border-style:dashed}
+.arr-card{touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.arr-card.ro{opacity:.75;cursor:default;touch-action:auto}
+.arr-card.dragging{outline:2px solid var(--text);outline-offset:-2px}
+.arr-add{min-height:46px;border:1px dashed var(--line2);border-radius:5px;background:transparent;color:var(--muted);font-size:20px}
+.mk{position:relative}
+/* aba Ensaio */
+.ens-top{margin:10px 0 14px}
+.ens-song{display:block;font-size:24px;font-weight:600;margin-top:4px}
+.ens-opts{display:grid;gap:4px;margin:12px 0 4px}
+.ens-opts label{display:flex;align-items:center;justify-content:space-between;gap:10px;color:var(--muted);font-size:13px;margin:4px 0}
+.ens-opts select{width:auto;min-width:120px;min-height:38px;padding:6px}
+.ens-opts input[type=range]{flex:1;max-width:55%}
+.ens-status{text-align:center;font-size:15px;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:10px;margin:12px 0 8px}
+#ens-parts .mk{min-height:46px}
+@media (max-width:400px){.tab{margin-right:10px;font-size:14px}}

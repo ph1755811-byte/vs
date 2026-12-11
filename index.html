@@ -21,6 +21,7 @@
     <button data-view="palco" class="tab active">Palco</button>
     <button data-view="musicas" class="tab">Músicas</button>
     <button data-view="setlists" class="tab">Setlists</button>
+    <button data-view="ensaio" class="tab">Ensaio</button>
     <button data-view="click" class="tab">Click</button>
   </nav>
   <button id="btn-settings" class="iconbtn" data-view="ajustes" aria-label="Configurações"><svg viewBox="0 0 24 24"><path d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.5 7.5 0 0 0-1.7-1L15 3.2h-4l-.4 2.7a7.5 7.5 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.2 1.6 2 3.5 2.5-1a7.5 7.5 0 0 0 1.7 1l.4 2.7h4l.4-2.7a7.5 7.5 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5A3.5 3.5 0 1 1 13 8.5a3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg></button>
@@ -41,6 +42,7 @@
         <div id="now-title" class="now-title">Nenhuma música</div>
         <button id="btn-next" class="arrow" aria-label="Próxima música"><svg viewBox="0 0 24 24" class="ico"><path d="M9 5l7 7-7 7"/></svg></button>
       </div>
+      <div id="arr-pills" class="arr-pills"></div>
       <div id="now-meta" class="lcd mono"></div>
       <div id="now-notes" class="now-notes"></div>
       <button id="next-card" class="next-card"><span class="nx-l">Próxima</span><b id="next-name">—</b><span id="next-meta" class="mono nx-r"></span></button>
@@ -147,6 +149,7 @@
         <input id="ed-mk-time" type="text" placeholder="1:23" class="w80">
         <button id="ed-mk-add" class="small">Adicionar</button>
       </div>
+      <div class="arr-ed"><div class="sec-head"><span class="cap">Arranjo · versões da música</span></div><div id="ed-arr"></div></div>
 
       <div class="editor-actions">
         <button id="ed-delete" class="danger">Excluir</button>
@@ -183,6 +186,22 @@
   </section>
 
   <!-- ================= CLICK ================= -->
+  <!-- ================= ENSAIO ================= -->
+  <section id="view-ensaio" class="view">
+    <div class="ens-top"><span class="cap">Ensaio</span><b id="ens-song" class="ens-song">Carregue uma música no Palco</b></div>
+    <div class="sec-head"><span class="cap">Trecho</span><span id="ens-range" class="cap mono"></span></div>
+    <div id="ens-parts" class="sec-grid"></div>
+    <p class="hint">Toque na parte onde começa e na parte onde termina o trecho.</p>
+    <div class="ens-opts">
+      <label>Voltas<select id="ens-laps"><option value="0">Sem parar</option><option value="2">2</option><option value="4" selected>4</option><option value="8">8</option></select></label>
+      <label>Andamento inicial <b id="ens-start-v" class="mono">80%</b><input type="range" id="ens-start" min="50" max="100" step="5" value="80"></label>
+      <label>Acelerar a cada volta<select id="ens-step"><option value="0">Não</option><option value="2">+2%</option><option value="5" selected>+5%</option><option value="10">+10%</option></select></label>
+    </div>
+    <p class="hint">Mais lento também fica mais grave (como fita). Até 100% o tom volta ao normal.</p>
+    <div class="ens-status mono" id="ens-status">Parado</div>
+    <div class="tp-main"><button id="ens-stop" class="tbtn stop" aria-label="Parar"><svg viewBox="0 0 24 24" class="ico"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg></button><button id="ens-play" class="tbtn play" aria-label="Ensaiar"><svg viewBox="0 0 24 24" class="ico"><path d="M8 5.5v13l11-6.5z"/></svg></button></div>
+  </section>
+
   <section id="view-click" class="view">
     <div class="metro">
       <div class="metro-bpm">
@@ -362,6 +381,8 @@
 <script src="pads.js"></script>
 <script src="metro.js"></script>
 <script src="editview.js"></script>
+<script src="arranjo.js"></script>
+<script src="ensaio.js"></script>
 <script src="backup.js"></script>
 </body>
 </html>
