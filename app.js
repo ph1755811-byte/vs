@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.4.1';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -75,9 +75,9 @@ const S = Object.assign({
   vsOut: '1', foneOut: '2', rehearsal: false,
   vsToFone: false, foneToPa: false, clickOut: '', // links manuais (vazio = padrão)
   padVol: 60, padBright: 45, padFollow: true, padSet: 'syn:warm',
-  clickSound: 'seco', cueVol: 80, cueOn: true, jumpMode: 'bar', fadeSecs: 4, padXfade: 3, countMode: '0', confirmSwitch: true, keepAwake: true, sinkId: '',
+  clickSound: 'seco', cueVol: 80, cueOn: true, jumpMode: 'section', fadeSecs: 4, padXfade: 3, countMode: '0', confirmSwitch: true, keepAwake: true, sinkId: '',
 }, JSON.parse(localStorage.getItem('meu-vs.settings') || '{}'));
-if (!S.jumpFix1) { S.jumpMode = 'bar'; S.jumpFix1 = true; } // pular no fim do compasso é o esperado
+if (!S.jumpFix2) { S.jumpMode = 'section'; S.jumpFix2 = true; } // padrão: troca quando a parte atual terminar
 if (!S.countFix1) { S.countMode = '0'; S.countFix1 = true; } // antes vinha "automática" e tocava um compasso de click antes
 const saveS = () => localStorage.setItem('meu-vs.settings', JSON.stringify(S));
 
@@ -985,12 +985,15 @@ const Jump = {
   // calcula quando pular a partir de agora
   when(mode) {
     const s = E.song, pos = E.pos;
-    if (mode === 'now' || !(s && s.bpm > 0)) return pos + 0.03;
+    if (mode === 'now') return pos + 0.03;
+    if (mode === 'section') {
+      // no fim da parte que está tocando (= início da próxima marcação)
+      const sec = currentSection();
+      if (sec && sec.b > pos + 0.02) return Math.min(sec.b, E.duration - 0.02);
+    }
+    if (!(s && s.bpm > 0)) return pos + 0.03;
     const bar = 60 / s.bpm * (+s.beats || 4), off = +s.clickOffset || 0;
-    const nextBar = off + Math.ceil((pos - off + 0.02) / bar) * bar;
-    if (mode === 'bar') return nextBar;
-    const sec = currentSection();
-    return sec && sec.b < E.duration - 0.05 && sec.b > pos + 0.02 ? sec.b : nextBar;
+    return off + Math.ceil((pos - off + 0.02) / bar) * bar;
   },
   async set(to, name) {
     if (this.q && Math.abs(this.q.to - to) < 0.01) { this.clear(); toast('Pulo cancelado'); return; }
@@ -1006,7 +1009,10 @@ const Jump = {
     E.send({ type: 'jump', jump: { at, to } });
     Guide.reset(); // refaz os avisos levando o pulo em conta
     renderJumpQueue();
-    toast(`Vai para ${name} ${JUMP_LABEL[S.jumpMode] || ''}`);
+    const cur = currentSection();
+    toast(S.jumpMode === 'section' && cur && cur.name !== 'Início'
+      ? `Vai para ${name} quando terminar ${cur.name}`
+      : `Vai para ${name} ${JUMP_LABEL[S.jumpMode] || ''}`, 3500);
   },
   clear(silent) {
     if (!this.q) return;
