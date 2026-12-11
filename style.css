@@ -319,7 +319,7 @@ button{touch-action:manipulation;-webkit-user-select:none;user-select:none}
 
 /* ===== faixas no editor ===== */
 .ed-view{margin:6px 0 8px}
-#ed-canvas{width:100%;display:block;border-radius:8px;background:#0d0c09;touch-action:manipulation}
+#ed-canvas{width:100%;display:block;border-radius:8px;background:#0d0c09;touch-action:pan-y}
 
 /* ===== Pad Mix: ícones dos canais ===== */
 .pch-icons{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-top:6px}
@@ -353,3 +353,5 @@ button{touch-action:manipulation;-webkit-user-select:none;user-select:none}
 .vbtns button.lk.cue.on{background:#e0b44c;border-color:#8a6a1c;color:#1a1400}
 
 .update-bar{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:200;padding:12px;border-radius:10px;background:#e0b44c;color:#1a1400;font-weight:700;border:0;box-shadow:0 6px 20px #0008}
+
+.ed-zoom{gap:6px;align-items:center;margin-bottom:6px;flex-wrap:wrap}
