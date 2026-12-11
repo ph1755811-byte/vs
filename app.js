@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.3.3';
+const APP_VERSION = '2.3.4';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -1363,7 +1363,26 @@ async function barHeads(song) {
   const offPh = ((i0 % beats) + beats) % beats;
   const W = beats * 8; // decide a cada 8 compassos (aguenta pequenos tropeços no meio da música)
   const phaseOf = new Int8Array(at.length);
+  // ponto de partida: o tempo 1 pela música inteira (o "1º tempo" informado só desempata 1 × 3)
   let lastPh = offPh;
+  {
+    const g = new Array(beats).fill(0), gn = new Array(beats).fill(0), f = new Array(beats).fill(0);
+    for (let i = 0; i < at.length; i++) { g[i % beats] += L[i] * 2 + C[i] * 2; gn[i % beats]++; f[i % beats] += F[i] * F[i]; }
+    const ga = g.map((v, j) => v / Math.max(1, gn[j]));
+    let gp = 0; ga.forEach((v, j) => { if (v > ga[gp]) gp = j; });
+    const half = beats % 2 === 0 && gp === (offPh + beats / 2) % beats;
+    // 1 × 3: troca se os graves deixam claro (baixo no 1), ou se os graves e os pratos concordam
+    const halfOk = ga[gp] > ga[offPh] * 1.5 || (ga[gp] > ga[offPh] * 1.2 && f[gp] > f[offPh] * 1.3);
+    if (gp !== offPh && (half ? halfOk : ga[gp] > ga[offPh] * 1.1)) {
+      lastPh = gp;
+      // o "1º tempo" informado estava 1 tempo fora, então não serve para desempatar 1 × 3:
+      // o 1 é onde caem os pratos de ataque (começo das partes)
+      if (beats % 2 === 0) {
+        const alt = (gp + beats / 2) % beats;
+        if (ga[alt] > ga[gp] * 0.7 && f[alt] > f[gp] * 1.15) lastPh = alt;
+      }
+    }
+  }
   for (let w0 = 0; w0 < at.length; w0 += W) {
     const sc = new Array(beats).fill(0), n = new Array(beats).fill(0);
     let clickAcc = 0;
@@ -1378,7 +1397,7 @@ async function barHeads(song) {
     if (total < 1e-3) ph = lastPh; // trecho sem ritmo: mantém a contagem
     else if (ph !== lastPh) {
       const half = beats % 2 === 0 && ph === (lastPh + beats / 2) % beats;
-      // trocar o 1 pelo 3 só com prova muito forte; tropeço de 1 tempo precisa de prova clara
+      // no meio da música: trocar o 1 pelo 3 só com prova muito forte; tropeço de 1 tempo precisa de prova clara
       if (half ? !(avg[ph] > avg[lastPh] * 2.5) : !(avg[ph] > avg[lastPh] * 1.25)) ph = lastPh;
     }
     for (let i = w0; i < Math.min(at.length, w0 + W); i++) phaseOf[i] = ph;
@@ -1720,6 +1739,19 @@ $('#ed-files').addEventListener('change', async (e) => {
 });
 
 $('#ed-detect').addEventListener('click', () => runAnalysis(true));
+// ajustar o 1º tempo de 1 em 1 tempo (quando o acento do click não cai no "1" da música)
+function nudgeOffset(dir) {
+  const bpm = +$('#ed-bpm').value || +(draft && draft.bpm);
+  if (!(bpm > 0)) return toast('Informe o BPM primeiro');
+  const beat = 60 / bpm, beats = +$('#ed-beats').value || 4;
+  let v = (+$('#ed-offset').value || 0) + dir * beat;
+  if (v < 0) v += beat * beats; // não existe tempo negativo: vai para o mesmo tempo no compasso seguinte
+  $('#ed-offset').value = v.toFixed(3);
+  $('#ed-offset').dispatchEvent(new Event('change'));
+  toast(`1º tempo agora em ${v.toFixed(2)} s. Rode o Pente fino de novo.`);
+}
+$('#ed-off-minus').addEventListener('click', () => nudgeOffset(-1));
+$('#ed-off-plus').addEventListener('click', () => nudgeOffset(1));
 
 // pente fino: reescuta a música e puxa cada parte para a cabeça do compasso
 $('#ed-scan').addEventListener('click', async () => {
