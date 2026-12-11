@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.7.1';
+const APP_VERSION = '2.7.2';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -1234,7 +1234,7 @@ function stripHtml(id, name, color, vol, buttons = '', cls = '', o = {}) {
     <div class="vname" title="${esc(name)}">${esc(name)}</div>
     ${knob}
     <div class="db mono">${faderDb(vol)}</div>
-    <div class="vbody">${meters}<input type="range" class="fader vfader" min="0" max="100" value="${vol}"></div>
+    <div class="vbody">${meters}<div class="ftrack"><i class="fk" style="bottom:${vol}%"></i></div><input type="range" class="fader vfader" min="0" max="100" value="${vol}"></div>
     <div class="vbtns">${buttons}</div>
     ${o.tag || ''}</div>`;
 }
@@ -1758,6 +1758,7 @@ mixerRoot.addEventListener('input', (e) => {
   const strip = e.target.closest('.strip');
   const val = +e.target.value;
   strip.querySelector('.db').textContent = faderDb(val);
+  const fk = strip.querySelector('.fk'); if (fk) fk.style.bottom = val + '%'; // bolinha percorre a faixa inteira
   onFader(strip.dataset.id, val);
 });
 // fader: arraste o dedo em QUALQUER ponto da faixa do canal (não só na bolinha); sobe e desce do jeito que o dedo anda

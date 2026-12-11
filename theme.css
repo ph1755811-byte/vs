@@ -174,3 +174,11 @@ button.tag{font:inherit;font-size:8.5px;letter-spacing:.08em}
 .vstrip .db{padding:3px 6px;cursor:pointer;-webkit-user-select:none;user-select:none}
 .knob.pan::after{background:#9aab45}
 #mix-fone-comum{min-height:28px;padding:3px 10px;font-size:11px}
+
+/* fader próprio: a bolinha anda a altura toda do canal (0 = embaixo, máximo = em cima) */
+.vbody{position:relative}
+.vbody .vfader{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
+.ftrack{position:relative;width:22px;margin:9px 0}
+.ftrack::before{content:"";position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:var(--line2);border-radius:1px}
+.fk{position:absolute;left:50%;width:20px;height:20px;margin-left:-10px;transform:translateY(50%);border-radius:50%;background:var(--text);border:3px solid #17160f;box-shadow:0 0 0 1px var(--line2)}
+.vstrip.muted .fk{opacity:.45}
