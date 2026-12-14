@@ -207,3 +207,30 @@ button.tag{font:inherit;font-size:8.5px;letter-spacing:.08em}
 .db-f{color:#9fb7c9 !important}
 .flab{display:flex;justify-content:space-around;width:100%;padding:0 0 0 14px;font-size:8px;letter-spacing:.06em;color:var(--muted);margin-top:-2px}
 .flab span:last-child{color:#9fb7c9}
+
+/* editor de arranjo: lista com botões visíveis */
+.arr-tabs .vpill{min-height:36px;padding:6px 13px;border-radius:18px;font-size:13px}
+.arr-tabs .vpill.on{background:var(--accent);border-color:var(--accent);color:#141607;font-weight:700}
+.arr-step{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:11px;letter-spacing:.1em;text-transform:uppercase;margin:10px 0 8px}
+.arr-step b{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;background:var(--accent);color:#141607;font-size:11px;letter-spacing:0}
+.arr-list{border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.arr-row{display:flex;align-items:center;gap:9px;height:50px;padding-right:6px;background:var(--panel);border-bottom:1px solid var(--line);user-select:none;-webkit-user-select:none}
+.arr-row:last-child{border-bottom:0}
+.arr-row.dragging{background:#24261a;outline:1px solid var(--accent);outline-offset:-1px}
+.arr-grip{width:30px;align-self:stretch;display:grid;place-items:center;color:var(--muted);font-size:18px;touch-action:none;cursor:grab}
+.arr-n{width:16px;text-align:right;color:var(--muted);font-size:12px}
+.arr-bar{width:5px;align-self:stretch;background:var(--c)}
+.arr-nm{flex:1;font-weight:600;min-width:0}
+.arr-nm small{display:block;color:var(--muted);font-size:11px;font-weight:400}
+.arr-ic{width:40px;height:38px;min-height:0;padding:0;font-size:15px}
+.arr-ic.del{color:#d87a6a}
+.arr-total{display:flex;justify-content:space-between;gap:8px;color:var(--muted);font-size:12px;margin:6px 2px 4px}
+.arr-chips{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-bottom:12px}
+.arr-chip{border:1px solid var(--line2);border-left:5px solid var(--c);text-align:left;font-weight:600;font-size:13px;min-height:42px;padding:6px 8px}
+.arr-chip span{color:var(--accent);margin-right:4px}
+.arr-acts{display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:7px}
+.arr-acts button{min-height:44px}
+.arr-total .mono{white-space:nowrap}
+.arr-acts{grid-template-columns:1.2fr 1fr 1fr}
+.arr-acts button{font-size:13px;padding:6px 4px;white-space:nowrap}
+.arr-acts #arr-del{background:transparent;border-color:#5a2e27;color:#d87a6a}
