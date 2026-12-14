@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.7.3';
+const APP_VERSION = '2.8.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -71,7 +71,7 @@ const DB = {
 /* ====================== configurações ====================== */
 const S = Object.assign({
   activeSetlist: '', endMode: 'stop',
-  vsVol: 91, foneVol: 91, clickVol: 75,
+  vsVol: 91, foneVol: 91, vsFoneVol: 91, clickVol: 75,
   vsOut: '1', foneOut: '2', rehearsal: false,
   vsToFone: false, foneToPa: false, clickOut: '', // links manuais (vazio = padrão)
   padVol: 60, padBright: 45, padFollow: true, padSet: 'syn:warm',
@@ -101,11 +101,11 @@ const clickDest = () => S.clickOut || defaultDest('fone');
 // lista de [canal, ganho do master] para um destino
 // knob de cada faixa = volume dela no fone (só quando ela vai para PA e fone). 50 = igual ao PA
 const knobMul = (k) => { k = k === undefined ? 50 : +k; return k <= 50 ? (k / 50) ** 2 : 1 + (k - 50) / 50; };
-function destRoute(dest, foneMul = 1, pan = 50) {
+function destRoute(dest, paG = 1, foneG = 1, pan = 50) {
   const m = new Map();
   const add = (kind, g) => { for (const c of chans(outCode(kind))) m.set(c, Math.max(m.get(c) || 0, g)); };
-  if (dest !== 'fone') add('vs', faderGain(S.vsVol));
-  if (dest !== 'pa') add('fone', faderGain(S.foneVol) * (dest === 'ambos' ? foneMul : 1));
+  if (dest !== 'fone') add('vs', faderGain(S.vsVol) * paG);
+  if (dest !== 'pa') add('fone', faderGain(S.foneVol) * foneG);
   // fone comum (tudo nos dois lados): o knob vira pan esquerda/direita
   if (S.rehearsal && pan !== 50 && m.has(0) && m.has(1)) {
     const p = (pan - 50) / 50; // -1 esquerda · +1 direita
@@ -284,10 +284,21 @@ const E = {
   },
 };
 
+// volume da faixa no fone: fader próprio (t.vf); músicas antigas seguem o PA (com o antigo knob)
+const foneLevel = (t) => (t.vf !== undefined ? faderGain(t.vf) : faderGain(t.vol) * knobMul(t.fone));
+const foneFaderVal = (t) => (t.vf !== undefined ? t.vf : t.vol);
 function applyRouting(onlyEngine) {
   if (!E.ready) return;
   const r = {};
-  if (E.song) for (const t of E.song.tracks) r[t.id] = destRoute(trackDest(t), knobMul(t.fone), t.pan === undefined ? 50 : +t.pan);
+  if (E.song) {
+    const vsF = faderGain(S.vsFoneVol === undefined ? 91 : S.vsFoneVol);
+    for (const t of E.song.tracks) {
+      const pa = faderGain(t.vol);
+      // instrumentos: fader do PA e fader do FONE separados (no Fone comum vale só o do PA)
+      const fo = t.role === 'vs' && !S.rehearsal ? foneLevel(t) * vsF : pa;
+      r[t.id] = destRoute(trackDest(t), pa, fo, t.pan === undefined ? 50 : +t.pan);
+    }
+  }
   E.send({ type: 'route', r, click: destRoute(clickDest()) });
   if (onlyEngine) return;
   Pad.route();
@@ -300,9 +311,9 @@ function applyGains() {
   if (song) {
     const anySolo = song.tracks.some((t) => t.solo && t.role === 'vs');
     for (const t of song.tracks) {
-      let v = t.mute ? 0 : faderGain(t.vol);
+      let v = t.mute ? 0 : 1;
       if (t.role === 'vs' && anySolo && !t.solo) v = 0;
-      g[t.id] = v; // o master de cada lado (PA/fone) entra no roteamento
+      g[t.id] = v; // os faders (PA e fone de cada faixa) e os masters entram no roteamento
     }
   }
   E.send({ type: 'gains', g, click: faderGain(S.clickVol) * 0.8 });
@@ -1226,15 +1237,18 @@ function trackColor(t) {
 const DB_MARKS = [6, 0, -6, -12, -24, -40];
 const dbToPos = (db) => ((db + 60) / 0.66); // 0..100 no fader
 // canal no estilo Ableton: nome colorido em cima, knob (volume no fone), dB, medidor + fader de bolinha, M/S e saída
+const lane = (f, v, off) => `<div class="flane ${off ? 'off' : ''}" data-f="${f}"><div class="ftrack"><i class="fk" style="bottom:${v}%"></i></div><input type="range" class="fader vfader" data-f="${f}" min="0" max="100" value="${v}"></div>`;
 function stripHtml(id, name, color, vol, buttons = '', cls = '', o = {}) {
   const knob = o.knob === null ? '<div class="knob none"></div>'
     : `<div class="knob pan ${S.rehearsal ? '' : 'idle'}" data-k="${o.knob}" style="--a:${(o.knob - 50) * 2.7}deg" title="Toque para ajustar o pan"></div>`;
   const meters = o.stereo ? '<div class="vu vvu"><i></i></div><div class="vu vvu vvu2"><i></i></div>' : '<div class="vu vvu"><i></i></div>';
-  return `<div class="strip vstrip ${cls}" data-id="${id}" style="--c:${color}">
+  return `<div class="strip vstrip ${cls} ${o.fone === undefined ? '' : 'two'}" data-id="${id}" style="--c:${color}">
     <div class="vname" title="${esc(name)}">${esc(name)}</div>
     ${knob}
-    <div class="db mono">${faderDb(vol)}</div>
-    <div class="vbody">${meters}<div class="ftrack"><i class="fk" style="bottom:${vol}%"></i></div><input type="range" class="fader vfader" min="0" max="100" value="${vol}"></div>
+    ${o.fone === undefined ? `<div class="db mono" data-f="pa">${faderDb(vol)}</div>`
+    : `<div class="dbs"><span class="db mono" data-f="pa">${faderDb(vol)}</span><span class="db mono db-f" data-f="fone">${faderDb(o.fone)}</span></div>`}
+    <div class="vbody">${meters}${lane('pa', vol)}${o.fone === undefined ? '' : lane('fone', o.fone, o.foneOff)}</div>
+    ${o.fone === undefined ? '' : '<div class="flab"><span>PA</span><span>FONE</span></div>'}
     <div class="vbtns">${buttons}</div>
     ${o.tag || ''}</div>`;
 }
@@ -1256,6 +1270,7 @@ function renderMixer() {
   const tag = (t) => `<div class="tag">${t}</div>`;
   $('#masters').innerHTML =
     stripHtml('_vs', 'VS · PA', '#d8d1bd', S.vsVol, `<button class="lk ${S.vsToFone ? 'on' : ''}" data-link="vsToFone" title="Mandar os instrumentos também para o fone">+F</button>`, 'master', { knob: null, stereo: true, tag: tag('MASTER') }) +
+    stripHtml('_vsf', 'VS · FONE', '#9fb7c9', S.vsFoneVol === undefined ? 91 : S.vsFoneVol, '', 'master', { knob: null, stereo: true, tag: tag('SÓ FONE') }) +
     stripHtml('_fone', 'FONE', '#d8d1bd', S.foneVol, `<button class="lk ${S.foneToPa ? 'on' : ''}" data-link="foneToPa" title="Mandar click e guia também para o PA">+PA</button>`, 'master', { knob: null, stereo: true, tag: tag('MASTER') }) +
     stripHtml('_click', 'Click gerado', '#f08a24', S.clickVol, '', 'master', { knob: null, tag: outBtn(clickDest(), !!S.clickOut) }) +
     stripHtml('_cue', 'Guia voz', '#e8b04a', S.cueVol, `<button class="lk cue ${cueActive(E.song) ? 'on' : ''}" title="Liga/desliga a guia falada nesta música">${cueActive(E.song) ? 'ON' : 'OFF'}</button>`, 'master', { knob: null, tag: tag('FONE') });
@@ -1263,7 +1278,8 @@ function renderMixer() {
   $('#mixer').innerHTML = s && s.tracks.length
     ? mixSorted(s.tracks).map((t) => stripHtml(t.id, t.name, trackColor(t), t.vol,
       `<button class="m ${t.mute ? 'on' : ''}">M</button><button class="s ${t.solo ? 'on' : ''}" ${t.role === 'vs' ? '' : 'disabled'}>S</button>`,
-      t.mute ? 'muted' : '', { knob: t.pan === undefined ? 50 : +t.pan, tag: outBtn(trackDest(t), !!t.out) })).join('')
+      t.mute ? 'muted' : '', { knob: t.pan === undefined ? 50 : +t.pan, tag: outBtn(trackDest(t), !!t.out),
+        fone: t.role === 'vs' ? foneFaderVal(t) : undefined, foneOff: S.rehearsal || trackDest(t) === 'pa' })).join('')
     : '<p class="hint vempty">Carregue uma música para ver as faixas.</p>';
 }
 
@@ -1278,14 +1294,15 @@ function saveSongSoon(song) {
 }
 function cancelSongSave(id) { clearTimeout(saveTimers.get(id)); saveTimers.delete(id); }
 
-function onFader(id, val) {
+function onFader(id, val, f) {
   if (id === '_vs') { S.vsVol = val; saveS(); }
   else if (id === '_fone') { S.foneVol = val; saveS(); }
+  else if (id === '_vsf') { S.vsFoneVol = val; saveS(); applyRouting(true); }
   else if (id === '_click') { S.clickVol = val; saveS(); }
   else if (id === '_cue') { S.cueVol = val; saveS(); }
   else if (E.song) {
     const t = E.song.tracks.find((x) => x.id === id);
-    if (t) { t.vol = val; saveSongSoon(E.song); }
+    if (t) { if (f === 'fone') t.vf = val; else t.vol = val; saveSongSoon(E.song); }
   }
   applyGains();
 }
@@ -1754,16 +1771,19 @@ const mixerRoot = $('#view-palco');
 mixerRoot.addEventListener('input', (e) => {
   if (!e.target.classList.contains('fader')) return;
   const strip = e.target.closest('.strip');
-  const val = +e.target.value;
-  strip.querySelector('.db').textContent = faderDb(val);
-  const fk = strip.querySelector('.fk'); if (fk) fk.style.bottom = val + '%'; // bolinha percorre a faixa inteira
-  onFader(strip.dataset.id, val);
+  const val = +e.target.value, f = e.target.dataset.f || 'pa';
+  const db = strip.querySelector(`.db[data-f="${f}"]`) || strip.querySelector('.db'); if (db) db.textContent = faderDb(val);
+  const ln = e.target.closest('.flane'); const fk = ln && ln.querySelector('.fk'); if (fk) fk.style.bottom = val + '%'; // bolinha percorre a faixa inteira
+  if (ln && ln.classList.contains('off') && Date.now() - (window.__offHint || 0) > 4000) {
+    window.__offHint = Date.now(); toast(S.rehearsal ? 'Com o Fone comum ligado vale só o fader do PA' : 'Para ouvir no fone, deixe a faixa em PA+F');
+  }
+  onFader(strip.dataset.id, val, f);
 });
 // fader: arraste o dedo em QUALQUER ponto da faixa do canal (não só na bolinha); sobe e desce do jeito que o dedo anda
 let fdr = null, lastTap = { el: null, t: 0 };
 function setFader(input, v) { input.value = Math.max(0, Math.min(100, Math.round(v))); input.dispatchEvent(new Event('input', { bubbles: true })); }
 mixerRoot.addEventListener('pointerdown', (e) => {
-  const body = e.target.closest('.vbody'); if (!body) return;
+  const body = e.target.closest('.flane'); if (!body) return;
   const input = body.querySelector('.vfader'); if (!input) return;
   fdr = { body, input, y: e.clientY, x: e.clientX, v: +input.value, h: body.clientHeight || 160, moved: false, id: e.pointerId, axis: null };
 });
@@ -1779,7 +1799,7 @@ mixerRoot.addEventListener('pointermove', (e) => {
   const f = fdr; fdr = null;
   // toque duplo no número do dB ou na faixa do fader: volta a 0 dB
   const db = e.target.closest && e.target.closest('.vstrip .db');
-  const el = db ? db.closest('.vstrip') : (f && !f.moved ? f.body : null);
+  const el = db ? db.closest('.vstrip').querySelector(`.flane[data-f="${db.dataset.f || 'pa'}"]`) : (f && !f.moved ? f.body : null);
   if (ev === 'pointerup' && el) {
     const now = Date.now();
     if (lastTap.el === el && now - lastTap.t < 380) {
@@ -1834,7 +1854,7 @@ function openPan(id) {
   $('#pan-title').textContent = 'Pan · ' + t.name;
   $('#pan-range').value = v; $('#pan-val').textContent = panLabel(v);
   const ambos = trackDest(t) === 'ambos';
-  $('#pan-fone-row').classList.toggle('hidden', S.rehearsal || !ambos);
+  $('#pan-fone-row').classList.add('hidden'); void ambos; // agora o fone tem fader próprio no canal
   $('#pan-fone').value = t.fone === undefined ? 50 : t.fone;
   panNote();
   $('#pan-sheet').classList.remove('hidden');
@@ -1862,7 +1882,7 @@ $('#pan-c').addEventListener('click', () => setPan(50));
 $('#pan-l').addEventListener('click', () => setPan(0));
 $('#pan-r').addEventListener('click', () => setPan(100));
 $('#pan-fone').addEventListener('input', (e) => { if (!panTrack) return; panTrack.fone = +e.target.value; saveSongSoon(E.song); applyRouting(true); });
-$('#pan-fc').addEventListener('click', () => { setRehearsal(!S.rehearsal); panNote(); if (panTrack) $('#pan-fone-row').classList.toggle('hidden', S.rehearsal || trackDest(panTrack) !== 'ambos'); });
+$('#pan-fc').addEventListener('click', () => { setRehearsal(!S.rehearsal); panNote(); });
 $('#pan-close').addEventListener('click', () => { $('#pan-sheet').classList.add('hidden'); panTrack = null; });
 $('#pan-sheet').addEventListener('click', (e) => { if (e.target.id === 'pan-sheet') { $('#pan-sheet').classList.add('hidden'); panTrack = null; } });
 
