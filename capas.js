@@ -20,7 +20,7 @@ function renderCatalog(songs) {
   $('#song-list').innerHTML = `<div class="cat">
     <button class="cat-ar" data-dir="-1" aria-label="Músicas anteriores"><svg viewBox="0 0 24 24" class="ico"><path d="M15 5l-7 7 7 7"/></svg></button>
     <div id="cat-row" class="cat-row">${songs.map((s) => `<div class="cat-it ${E.song && E.song.id === s.id ? 'cur' : ''}" data-song="${s.id}">
-      <button class="cat-open" data-open="${s.id}"><span class="cat-cv">${coverHtml(s)}</span><b>${esc(s.name)}</b></button>
+      <button class="cat-open" data-open="${s.id}"><span class="cat-cv">${coverHtml(s)}${typeof Sync !== 'undefined' ? Sync.badge(s) : ''}</span><b>${esc(s.name)}</b></button>
       <div class="cat-meta"><span class="mono">${s.bpm ? esc(s.bpm) + ' BPM' : '– BPM'}</span><span class="mono">Tom ${esc(s.key) || '–'}</span></div>
       <button class="cat-more" data-more="${s.id}" aria-label="Opções de ${esc(s.name)}">•••</button></div>`).join('')}</div>
     <button class="cat-ar" data-dir="1" aria-label="Próximas músicas"><svg viewBox="0 0 24 24" class="ico"><path d="M9 5l7 7-7 7"/></svg></button></div>`;
@@ -89,7 +89,7 @@ async function saveCover(id, patch) {
   if (E.song && E.song.id === id && E.song !== s) Object.assign(E.song, patch);
   await DB.put('songs', s);
   const cv = document.querySelector(`.cat-it[data-song="${id}"] .cat-cv`);
-  if (cv) cv.innerHTML = coverHtml(s);
+  if (cv) cv.innerHTML = coverHtml(s) + (typeof Sync !== 'undefined' ? Sync.badge(s) : '');
 }
 // procura sozinho a capa das músicas que ainda não têm (uma vez por nome; nunca durante a música)
 let coverBusy = false;

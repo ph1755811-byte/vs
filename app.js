@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.9.0';
+const APP_VERSION = '2.10.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -2145,7 +2145,7 @@ async function deleteSong(id, extraPcm = []) {
   const song = songById(id);
   cancelSongSave(id); // não deixa um salvamento pendente "ressuscitar" a música
   const name = song ? song.name : (draft && draft.name) || 'música';
-  if (!confirm(`Excluir a música "${name}" e todas as pistas dela deste aparelho? Não dá para desfazer.`)) return false;
+  if (!confirm(`Excluir a música "${name}" e todas as pistas dela deste aparelho?${typeof Sync !== 'undefined' && Sync.on ? ' Ela sai também dos outros aparelhos sincronizados. No Drive, o áudio fica 30 dias na lixeira.' : ' Não dá para desfazer.'}`)) return false;
   if (E.song && E.song.id === id) {
     if (E.playing) { toast('Pare a música antes de excluir'); return false; }
     E.song = null; E.duration = 0; E.send({ type: 'load', tracks: [], duration: 0 });
@@ -2282,6 +2282,7 @@ async function renderAjustes() {
       (persisted ? '<span class="okc">Armazenamento protegido contra limpeza automática</span>' : '<span class="warnc">Armazenamento não protegido.</span> Instale o app na Tela de Início para o iPhone não apagar as músicas.');
   } catch (e) { ss.textContent = ''; }
   if (typeof renderBackup === 'function') renderBackup();
+  if (typeof Sync !== 'undefined') Sync.render();
 }
 $('#btn-audio-on').addEventListener('click', async () => { await E.init(); await E.ctx.resume(); renderAjustes(); });
 $('#out-vs').addEventListener('change', (e) => { S.vsOut = e.target.value; saveS(); applyRouting(); });
@@ -2460,6 +2461,7 @@ document.addEventListener('pointerdown', function first() {
   renderPalco();
   requestAnimationFrame(uiLoop);
   restorePlace().catch(() => {});
+  State.ready = !!DB.db; // a sincronização só começa com as músicas já lidas
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     const hadController = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.register('sw.js').then((reg) => reg.update()).catch(() => {});

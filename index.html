@@ -107,6 +107,7 @@
         <h2>Músicas</h2>
         <button id="btn-new-song" class="primary">+ Nova música</button>
       </div>
+      <button id="sync-pill" class="sync-pill"><svg viewBox="0 0 24 24" class="ico"><path d="M7 18a4 4 0 0 1-.6-7.95A6 6 0 0 1 18 9.5a4.25 4.25 0 0 1-.5 8.5z"/></svg><span>Conectar ao Drive</span></button>
       <div id="song-list" class="list"></div>
     </div>
 
@@ -312,6 +313,22 @@
       </ul>
     </div>
 
+    <div class="panel" id="sync-panel">
+      <div class="panel-title">Celular e computador iguais (Google Drive)</div>
+      <div id="sync-status" class="status"></div>
+      <div class="row wrap">
+        <button id="sync-go" class="primary">Conectar ao Google Drive</button>
+        <button id="sync-conf-btn" class="hidden">Resolver escolhas</button>
+        <button id="sync-all" class="hidden">Baixar tudo que falta</button>
+      </div>
+      <div class="row wrap">
+        <button id="sync-snap" class="small hidden">Voltar a uma cópia</button>
+        <button id="sync-acct" class="small hidden">Trocar conta</button>
+        <button id="sync-off" class="small hidden">Desconectar</button>
+      </div>
+      <p class="hint">Volume geral, saídas e preferências são de cada aparelho e não sincronizam. Com música tocando, o app espera você parar.</p>
+    </div>
+
     <div class="panel">
       <div class="panel-title">Backup das músicas</div>
       <p class="hint">Salve um backup antes de apagar ou reinstalar o app, ou para passar as músicas para outro aparelho. No iPhone, escolha "Salvar em Arquivos" ou o Google Drive.</p>
@@ -385,6 +402,14 @@
     <button id="pan-close">Fechar</button>
   </div>
 </div>
+<div id="sync-sheet" class="sheet hidden">
+  <div class="sheet-box">
+    <div class="sheet-title"><b>Mudou nos dois aparelhos</b></div>
+    <p class="hint">Toque na versão que você quer manter. Enquanto não escolher, vale a mais nova e a outra fica guardada.</p>
+    <div id="sync-conf" class="sy-list"></div>
+    <button id="sync-close">Decidir depois</button>
+  </div>
+</div>
 <div id="cover-sheet" class="sheet hidden">
   <div class="sheet-box">
     <div id="cover-title" class="sheet-title">Capa</div>
@@ -406,5 +431,7 @@
 <script src="ensaio.js"></script>
 <script src="capas.js"></script>
 <script src="backup.js"></script>
+<script src="juntar.js"></script>
+<script src="sync.js"></script>
 </body>
 </html>

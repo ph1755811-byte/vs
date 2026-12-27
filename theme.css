@@ -263,3 +263,21 @@ button.tag{font:inherit;font-size:8.5px;letter-spacing:.08em}
 .cat-it{flex-basis:var(--w);width:var(--w)}
 .cat-cv{width:100%;height:auto;aspect-ratio:1}
 .cat-ar{height:88px}
+
+/* sincronização com o Drive */
+.sync-pill{display:inline-flex;align-items:center;gap:7px;min-height:36px;padding:5px 13px;margin:0 0 12px;border-radius:18px;font-size:13px;background:transparent;border:1px solid var(--line2);color:var(--muted);max-width:100%}
+.sync-pill .ico{width:17px;height:17px;flex:none}
+.sync-pill span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sync-pill.ok .ico{color:var(--ok)}
+.sync-pill.warn{border-color:var(--accent);color:var(--text)}
+.sync-pill.busy .ico{animation:sypulse 1.2s ease-in-out infinite}
+@keyframes sypulse{50%{opacity:.3}}
+@media (prefers-reduced-motion:reduce){.sync-pill.busy .ico{animation:none}}
+.cat-cv{position:relative}
+.cat-dl{position:absolute;left:0;right:0;bottom:0;padding:5px 2px;background:#100f0bd9;color:var(--text);font-size:11.5px;font-weight:600}
+.sy-list{max-height:56dvh;overflow-y:auto;margin:8px 0 12px}
+.sy-g{padding:10px 0;border-top:1px solid var(--line)}
+.sy-t{margin-bottom:8px;font-size:14px;color:var(--muted)}.sy-t b{color:var(--text)}
+.sy-opts{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.sy-opt{display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;gap:4px;min-height:64px;padding:10px;text-align:left;white-space:normal}
+.sy-opt span{font-size:12.5px;line-height:1.35;color:var(--muted);font-weight:400;overflow-wrap:anywhere}
