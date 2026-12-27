@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Teste Drive">
+<link rel="manifest" href="teste-drive.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>Teste do Google Drive</title>
+<style>
+body{margin:0;padding:calc(env(safe-area-inset-top) + 20px) 18px 40px;background:#0e1014;color:#eef0f4;font:16px/1.45 -apple-system,system-ui,sans-serif;max-width:560px}
+h1{font-size:22px;margin:0 0 4px}p{color:#a9b0bd;margin:4px 0 16px}
+button{display:block;width:100%;padding:15px;margin:10px 0;border:0;border-radius:12px;background:#3b82f6;color:#fff;font:600 16px system-ui}
+button.sec{background:#242a35}button:disabled{opacity:.4}
+#log div{padding:10px 12px;margin:6px 0;border-radius:10px;background:#181c24;overflow-wrap:anywhere}
+#log .ok{border-left:4px solid #22c55e}#log .er{border-left:4px solid #ef4444}
+</style>
+</head>
+<body>
+<h1>Teste do Google Drive</h1>
+<p id="modo"></p>
+<button id="entrar">1. Entrar com o Google</button>
+<button id="testar" class="sec" disabled>2. Testar enviar e baixar</button>
+<button id="renovar" class="sec" disabled>3. Renovar o acesso sem senha</button>
+<div id="log"></div>
+<script>
+'use strict';
+// Página de teste, separada do app: não lê nem altera as músicas.
+const ID = '1019689035828-44ahsod2feol3j3b2a09k49m4ok3bqml.apps.googleusercontent.com';
+const ESCOPO = 'https://www.googleapis.com/auth/drive.file';
+const API = 'https://www.googleapis.com/';
+const $ = (id) => document.getElementById(id);
+let token = '';
+function log(txt, ok = true) { const d = document.createElement('div'); d.className = ok ? 'ok' : 'er'; d.textContent = (ok ? '✅ ' : '❌ ') + txt; $('log').append(d); }
+const icone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+$('modo').textContent = icone ? 'Aberto pelo ícone da tela de início.' : 'Aberto pelo navegador.';
+
+function entrar(silencioso) {
+  const state = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+  localStorage.setItem('td-state', state);
+  const p = new URLSearchParams({ client_id: ID, redirect_uri: location.origin + location.pathname, response_type: 'token', scope: ESCOPO, state });
+  if (silencioso) p.set('prompt', 'none'); else p.set('prompt', 'select_account');
+  location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + p;
+}
+async function api(path, opt = {}) {
+  const r = await fetch(API + path, { ...opt, headers: { ...(opt.headers || {}), Authorization: 'Bearer ' + token } });
+  if (!r.ok) throw new Error(r.status + ' ' + (await r.text()).slice(0, 200));
+  return r;
+}
+function volta() {
+  if (location.hash.length < 2) return;
+  const h = new URLSearchParams(location.hash.slice(1));
+  history.replaceState(null, '', location.pathname);
+  const state = localStorage.getItem('td-state');
+  localStorage.removeItem('td-state');
+  if (!state || h.get('state') !== state) { log('A volta do Google não bate com este pedido (abriu em outro lugar?).', false); return; }
+  if (h.get('error')) { log('O Google respondeu: ' + h.get('error'), false); return; }
+  if (!(h.get('scope') || '').split(' ').includes(ESCOPO)) { log('Faltou marcar a permissão do Google Drive.', false); return; }
+  token = h.get('access_token') || '';
+  if (!token) { log('O Google não mandou o acesso.', false); return; }
+  log('Login feito. Vale por ' + Math.round(h.get('expires_in') / 60) + ' minutos.');
+  $('testar').disabled = $('renovar').disabled = false;
+}
+async function testar() {
+  $('testar').disabled = true;
+  let id = '';
+  try {
+    const a = await (await api('drive/v3/about?fields=user(emailAddress),storageQuota(limit,usage)')).json();
+    const q = a.storageQuota, gb = (n) => (n / 1e9).toFixed(1).replace('.', ',');
+    log('Conta: ' + a.user.emailAddress + (q.limit ? ' · livre: ' + gb(q.limit - q.usage) + ' GB' : ''));
+    // 6 MB, em envio por etapas, como será com as pistas
+    const dados = new Uint8Array(6 * 1024 * 1024).map((_, i) => (i * 31) & 255);
+    const ini = await api('upload/drive/v3/files?uploadType=resumable&fields=id', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'teste-meu-vs.bin' }) });
+    const url = ini.headers.get('Location');
+    if (!url) throw new Error('sem endereço de envio');
+    let t = performance.now();
+    const up = await fetch(url, { method: 'PUT', body: dados });
+    if (!up.ok) throw new Error('envio ' + up.status);
+    id = (await up.json()).id;
+    log('Enviou 6 MB em ' + ((performance.now() - t) / 1000).toFixed(1) + ' s');
+    t = performance.now();
+    const b = new Uint8Array(await (await api('drive/v3/files/' + id + '?alt=media')).arrayBuffer());
+    if (b.length !== dados.length || b.some((v, i) => v !== dados[i])) throw new Error('o arquivo voltou diferente');
+    log('Baixou de volta igualzinho em ' + ((performance.now() - t) / 1000).toFixed(1) + ' s');
+  } catch (e) { log('Falhou: ' + e.message, false); }
+  if (id) {
+    try { await api('drive/v3/files/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"trashed":true}' }); log('Arquivo de teste foi para a lixeira do Drive.'); }
+    catch (e) { log('Não consegui limpar o arquivo de teste: ' + e.message, false); }
+  }
+  $('testar').disabled = false;
+}
+$('entrar').onclick = () => entrar(false);
+$('renovar').onclick = () => entrar(true);
+$('testar').onclick = testar;
+volta();
+</script>
+</body>
+</html>
