@@ -128,7 +128,7 @@
         <label>1º tempo em (s)<input id="ed-offset" type="number" inputmode="decimal" step="0.01" value="0"><span class="row" style="gap:6px;margin-top:4px"><button type="button" id="ed-off-minus" class="small">−1 tempo</button><button type="button" id="ed-off-plus" class="small">+1 tempo</button></span></label>
         <label class="chk tall"><input type="checkbox" id="ed-click"> Gerar click</label>
       </div>
-      <p class="hint">Ao adicionar as pistas, o app preenche tudo sozinho: BPM, tom, compasso, contagem, 1º tempo, liga o click (se não houver pista de click) e marca as partes. Confira e ajuste se precisar. Se o BPM vier no dobro ou na metade, use ÷ 2 ou × 2. "Gerar click" cria um click pelo BPM (vai para o fone). Use se a música não tiver pista de click. "1º tempo em" é o segundo em que cai o primeiro tempo da música.</p>
+      <p class="hint">Ao adicionar as pistas, o app preenche tudo sozinho: BPM, tom, compasso, contagem, 1º tempo, liga o click (se não houver pista de click) e marca as partes. Confira e ajuste se precisar. Se o BPM vier no dobro ou na metade, use ÷ 2 ou × 2. Se você digitar o BPM, o tom ou os tempos do compasso, "Analisar de novo" mantém o que você digitou e refaz o resto. Em 6/8, coloque 6 tempos e o BPM das colcheias (ex.: 60 no pulso = 180). "Gerar click" cria um click pelo BPM (vai para o fone). Use se a música não tiver pista de click. "1º tempo em" é o segundo em que cai o primeiro tempo da música.</p>
       <label>Observações<textarea id="ed-notes" rows="2" placeholder="Ex.: entrada só teclado, refrão 2x no final"></textarea></label>
 
       <h3>Pistas</h3>
@@ -385,6 +385,14 @@
     <button id="pan-close">Fechar</button>
   </div>
 </div>
+<div id="cover-sheet" class="sheet hidden">
+  <div class="sheet-box">
+    <div id="cover-title" class="sheet-title">Capa</div>
+    <form id="cover-form" class="row"><input id="cover-q" type="text" class="grow" placeholder="Música e artista" enterkeyhint="search"><button class="primary">Buscar</button></form>
+    <div id="cover-res" class="cv-res"></div>
+    <div class="cv-acts"><label class="filebtn">Usar foto minha<input id="cover-file" type="file" accept="image/*"></label><button id="cover-none">Sem capa</button><button id="cover-close">Fechar</button></div>
+  </div>
+</div>
 <div id="toast" class="toast hidden"></div>
 <div id="loading" class="loading hidden"><div class="spinner"></div><div id="loading-text">Carregando...</div></div>
 
@@ -396,6 +404,7 @@
 <script src="editview.js"></script>
 <script src="arranjo.js"></script>
 <script src="ensaio.js"></script>
+<script src="capas.js"></script>
 <script src="backup.js"></script>
 </body>
 </html>

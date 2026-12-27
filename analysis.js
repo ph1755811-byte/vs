@@ -14,13 +14,13 @@ function bpmFromName(s) {
 
 // pico absoluto por janela
 function envelope(pcm, sr, hop) {
-  const h = Math.max(1, Math.round(sr * hop));
-  const n = Math.floor(pcm.length / h);
+  const step = Math.max(1, sr * hop); // exato: arredondar aqui atrasava o BPM em 44,1 kHz (116 virava 115,74)
+  const n = Math.floor(pcm.length / step);
   const e = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     let m = 0;
-    const o = i * h;
-    for (let j = 0; j < h; j++) { const v = pcm[o + j]; const a = v < 0 ? -v : v; if (a > m) m = a; }
+    const o = Math.round(i * step), end = Math.min(pcm.length, Math.round((i + 1) * step));
+    for (let j = o; j < end; j++) { const v = pcm[j]; const a = v < 0 ? -v : v; if (a > m) m = a; }
     e[i] = m / 32768;
   }
   return e;
@@ -96,7 +96,9 @@ function contrastOf(arr) {
   const rest = (arr.reduce((a, b) => a + b, 0) - mx) / Math.max(1, arr.length - 1);
   return rest > 0 ? mx / rest : 1;
 }
-function clickTempo(pcm, sr) {
+const meterTxt = (b) => (b === 6 || b === 9 || b === 12 ? b + '/8' : b + '/4');
+// force = { bpm, beats } digitados pelo usuário (opcional)
+function clickTempo(pcm, sr, force = {}) {
   const o = clickOnsets(pcm, sr);
   if (!o) return null;
   const { on, amp } = o;
@@ -118,12 +120,16 @@ function clickTempo(pcm, sr) {
   const r4 = residueAmps(on, amp, t0, beatLen, 4);
   const top = r4.indexOf(Math.max(...r4));
   const rot = (i) => r4[(top + i) % 4];
-  const sub = rot(2) > 1.12 * Math.max(rot(1), rot(3)) || 60 / beatLen > 165;
+  // 6/8: uma batida forte a cada 6, e a 4ª batida não é mais fraca que as outras (senão é 3/4 com colcheias)
+  const r6 = residueAmps(on, amp, t0, beatLen, 6), p6 = r6.indexOf(Math.max(...r6)), q6 = (i) => r6[(p6 + i) % 6];
+  const six = q6(0) > 1.08 * Math.max(q6(1), q6(2), q6(3), q6(4), q6(5)) && q6(3) >= 0.97 * Math.max(q6(1), q6(2), q6(4), q6(5));
+  const sub = !six && rot(2) > 1.12 * Math.max(rot(1), rot(3)) || !six && 60 / beatLen > 165;
   if (sub) {
     const r2 = residueAmps(on, amp, t0, beatLen, 2);
     if (r2[1] > r2[0]) t0 += beatLen;
     beatLen *= 2;
   }
+  if (force.bpm) beatLen = 60 / force.bpm;
   // BPM inteiro (ou ,5) se encaixar tão bem quanto
   let bpm = 60 / beatLen;
   let fit = fitPhase(on, beatLen, t0);
@@ -136,7 +142,7 @@ function clickTempo(pcm, sr) {
   // compasso: 3 ou 4 pelo acento
   const c3 = contrastOf(residueAmps(on, amp, t0, beatLen, 3));
   const c4 = contrastOf(residueAmps(on, amp, t0, beatLen, 4));
-  const beats = c3 > c4 * 1.06 && c3 > 1.08 ? 3 : 4;
+  const beats = force.beats || (six && !force.bpm ? 6 : c3 > c4 * 1.06 && c3 > 1.08 ? 3 : 4);
   const rb = residueAmps(on, amp, t0, beatLen, beats);
   const bestR = contrastOf(rb) > 1.08 ? rb.indexOf(Math.max(...rb)) : 0;
   const barLen = beatLen * beats;
@@ -213,6 +219,83 @@ function keyFromChroma(c) {
   return { name: best.minor ? KEY_MIN[best.root] : KEY_MAJ[best.root], score: best.score };
 }
 
+/* ---------- tom pela sequência de acordes ---------- */
+// Cada meio segundo vira um acorde (somando as pistas). O tom é aquele em que os acordes fazem mais sentido.
+// Assim a quinta (o Lá que soa junto de todo Ré) não é confundida com o tom, e Dm com Lá maior continua Dm.
+function addChordFrames(pcm, sr, T) {
+  const st = sr > 32000 ? 2 : 1; // metade da taxa: dobra a precisão nas notas graves
+  sr /= st;
+  const F = fftSetup(), N = FFT_N, hz = sr / N, total = Math.floor(pcm.length / st);
+  const kMin = Math.max(2, Math.ceil(50 / hz)), kMax = Math.min(N / 2 - 2, Math.floor(1600 / hz));
+  const mag = new Float32Array(N / 2);
+  for (let j = 0, o = 0; o + N < total; j++, o = Math.round(j * 0.5 * sr)) {
+    let energy = 0;
+    for (let i = 0; i < N; i++) { const q = (o + i) * st, v = (st === 2 ? (pcm[q] + pcm[q + 1]) / 2 : pcm[q]) / 32768; F.re[i] = v * F.win[i]; F.im[i] = 0; energy += v * v; }
+    if (energy / N < 1e-6) continue;
+    fftInPlace(F.re, F.im, F);
+    let top = 0;
+    for (let k = kMin - 1; k <= kMax + 1; k++) { mag[k] = Math.hypot(F.re[k], F.im[k]); if (mag[k] > top) top = mag[k]; }
+    const fr = T[j] || (T[j] = { c: new Float32Array(12), b: new Float32Array(12) });
+    const pk = [];
+    for (let k = kMin; k <= kMax; k++) {
+      const a = mag[k - 1], b = mag[k], c = mag[k + 1];
+      if (b < top * 0.03 || b < a || b <= c) continue;
+      const d = a - 2 * b + c;
+      pk.push({ f: (k + (d ? 0.5 * (a - c) / d : 0)) * hz, m: b });
+    }
+    for (const p of pk) {
+      let w = p.m;
+      // 3º, 5º e 6º harmônicos de uma nota mais grave: quase não contam
+      for (const h of [3, 5, 6]) if (pk.some((q) => Math.abs(q.f * h / p.f - 1) < 0.02 && q.m > p.m * 0.6)) { w *= 0.15; break; }
+      const n = ((Math.round(12 * Math.log2(p.f / 440) + 69) % 12) + 12) % 12;
+      fr.c[n] += w;
+      if (p.f < 180) fr.b[n] += w;
+    }
+  }
+}
+// peso de cada acorde dentro do tom: [semitons acima da tônica, é menor?, peso]
+const FN_MAJ = [[0, 0, 1], [5, 0, 0.7], [7, 0, 0.7], [9, 1, 0.6], [2, 1, 0.45], [4, 1, 0.35], [10, 0, 0]];
+const FN_MIN = [[0, 1, 1], [5, 1, 0.65], [7, 0, 0.65], [7, 1, 0.45], [8, 0, 0.6], [10, 0, 0.6], [3, 0, 0.6]];
+function keyFromFrames(T) {
+  const H = new Float32Array(24), G = new Float32Array(12);
+  let tot = 0, first = -1, last = -1;
+  for (const fr of T) {
+    if (!fr) continue;
+    let sum = 0, bs = 0;
+    for (let i = 0; i < 12; i++) { sum += fr.c[i]; bs += fr.b[i]; }
+    if (!sum) continue;
+    let best = -9, ch = 0;
+    for (let r = 0; r < 12; r++) for (let mi = 0; mi < 2; mi++) {
+      const s = (fr.c[r] + fr.c[(r + (mi ? 3 : 4)) % 12] * 1.2 + fr.c[(r + 7) % 12] * 0.8 - fr.c[(r + (mi ? 4 : 3)) % 12] * 0.6) / sum + (bs ? 0.35 * fr.b[r] / bs : 0);
+      if (s > best) { best = s; ch = r * 2 + mi; }
+    }
+    const w = Math.sqrt(sum); // trecho forte pesa mais, mas sem dominar
+    H[ch] += w; tot += w; last = ch; if (first < 0) first = ch;
+    for (let i = 0; i < 12; i++) G[i] += fr.c[i] / sum * w;
+  }
+  if (!tot) return null;
+  const mean = G.reduce((a, b) => a + b, 0) / 12;
+  const corr = (r, P) => {
+    const mp = P.reduce((a, b) => a + b, 0) / 12;
+    let n = 0, dx = 0, dy = 0;
+    for (let i = 0; i < 12; i++) { const x = G[(i + r) % 12] - mean, y = P[i] - mp; n += x * y; dx += x * x; dy += y * y; }
+    return dx && dy ? n / Math.sqrt(dx * dy) : 0;
+  };
+  let out = { score: -9 };
+  for (let r = 0; r < 12; r++) for (let mi = 0; mi < 2; mi++) {
+    let s = 0;
+    for (let ch = 0; ch < 24; ch++) {
+      if (!H[ch]) continue;
+      const f = (mi ? FN_MIN : FN_MAJ).find((x) => (r + x[0]) % 12 === ch >> 1 && x[1] === (ch & 1));
+      s += H[ch] / tot * (f ? f[2] : -0.5);
+    }
+    const tonic = r * 2 + mi;
+    s += 0.4 * corr(r, mi ? KS_MIN : KS_MAJ) + (first === tonic ? 0.06 : 0) + (last === tonic ? 0.1 : 0);
+    if (s > out.score) out = { score: s, root: r, minor: !!mi };
+  }
+  return { name: out.minor ? KEY_MIN[out.root] : KEY_MAJ[out.root], score: out.score };
+}
+
 /* ---------- música sem click ---------- */
 function tempoFromOnset(f) {
   const hop = AN_HOP;
@@ -263,7 +346,7 @@ function bestPhase(g, P) {
   return { phi: bp, score: best };
 }
 // acha o BPM exato, a fase, o compasso (3 ou 4) e onde cai o tempo 1
-function fitGrid(f, est, fixed) {
+function fitGrid(f, est, fixed, meter) {
   const g = smooth3(f);
   const hop = AN_HOP;
   const evalBpm = (bpm) => { const P = 60 / bpm / hop; const r = bestPhase(g, P); return { bpm, P, ...r }; };
@@ -282,8 +365,8 @@ function fitGrid(f, est, fixed) {
   }
   const barScores = (m) => Array.from({ length: m }, (_, j) => combScore(g, best.P * m, best.phi + j * best.P));
   const s3 = barScores(3), s4 = barScores(4);
-  const beats = contrastOf(s3) > contrastOf(s4) * 1.06 ? 3 : 4;
-  const sb = beats === 3 ? s3 : s4;
+  const beats = meter || (contrastOf(s3) > contrastOf(s4) * 1.06 ? 3 : 4);
+  const sb = beats === 3 ? s3 : beats === 4 ? s4 : barScores(beats);
   const bestJ = sb.indexOf(Math.max(...sb));
   const barLen = (60 / best.bpm) * beats;
   const down = (best.phi + bestJ * best.P) * hop;

@@ -138,7 +138,7 @@ function renderMetro() {
   $('#m-vol').value = S.clickVol;
   const songs = State.songs.filter((s) => +s.bpm).sort((a, b) => a.name.localeCompare(b.name));
   $('#m-song').innerHTML = '<option value="">Escolher uma música salva...</option>' +
-    songs.map((s) => `<option value="${s.id}">${esc(s.name)} · ${s.bpm} BPM${s.beats && +s.beats !== 4 ? ' · ' + s.beats + '/4' : ''}</option>`).join('');
+    songs.map((s) => `<option value="${s.id}">${esc(s.name)} · ${s.bpm} BPM${s.beats && +s.beats !== 4 ? ' · ' + meterTxt(+s.beats) : ''}</option>`).join('');
   renderMetroDots(); renderMetroState();
 }
 

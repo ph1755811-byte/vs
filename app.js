@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.8.1';
+const APP_VERSION = '2.9.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -625,11 +625,11 @@ function niceBpm(b) {
   return Math.abs(b - r) < 0.05 ? r : Math.round(b * 100) / 100;
 }
 // lê as pistas do aparelho, uma de cada vez, e analisa
-async function analyzeSong(tracks, songName, onStep) {
-  let nameBpm = bpmFromName(songName);
+async function analyzeSong(tracks, songName, onStep, userBpm, userBeats) {
+  let nameBpm = userBpm || bpmFromName(songName); // BPM digitado por você manda em tudo
   let clickRes = null, dur = 0, guidePcm = null;
   const envs = [];
-  const chroma = new Float32Array(12);
+  const chordT = []; // acordes no tempo, somando as pistas (para achar o tom)
   const hasClickTrack = tracks.some((t) => CLICK_RE.test(t.name));
   for (let i = 0; i < tracks.length; i++) {
     const t = tracks[i];
@@ -642,12 +642,12 @@ async function analyzeSong(tracks, songName, onStep) {
     dur = Math.max(dur, p.len / p.sr);
     if (/guia|guide|cue/i.test(t.name) && !CLICK_RE.test(t.name)) guidePcm = { pcm, sr: p.sr };
     if (CLICK_RE.test(t.name)) {
-      const c = clickTempo(pcm, p.sr);
+      const c = clickTempo(pcm, p.sr, { bpm: userBpm, beats: userBeats });
       if (c) clickRes = c;
       continue;
     }
     envs.push({ name: t.name, role: t.role, e: envelope(pcm, p.sr, AN_HOP) });
-    if (t.role === 'vs' && !NO_KEY_RE.test(t.name)) { await yieldUI(); addChroma(pcm, p.sr, chroma); }
+    if (t.role === 'vs' && !NO_KEY_RE.test(t.name)) { await yieldUI(); addChordFrames(pcm, p.sr, chordT); }
   }
   if (onStep) onStep('Encontrando andamento, tom e partes...');
   await yieldUI();
@@ -668,12 +668,12 @@ async function analyzeSong(tracks, songName, onStep) {
   } else if (n) {
     const est = nameBpm || tempoFromOnset(f);
     if (est) {
-      const g = fitGrid(f, est, !!nameBpm);
+      const g = fitGrid(f, est, !!nameBpm, userBeats);
       bpm = g.bpm; offset = g.offset; beats = g.beats; src = nameBpm ? 'nome' : 'musica';
     }
   }
   if (bpm) bpm = niceBpm(bpm);
-  const key = keyFromChroma(chroma);
+  const key = keyFromFrames(chordT);
   // contagem: só se a música começa logo de cara e a pista de click não conta antes
   let countIn = 0;
   if (bpm && firstMusic !== null) {
@@ -709,14 +709,16 @@ async function analyzeSong(tracks, songName, onStep) {
   return { bpm, offset, beats, key: key && key.name, countIn, src, sections, hasClickTrack, fromGuide: !!(guideCuts && guideCuts.length), named, voiceNote };
 }
 
-const SRC_LABEL = { nome: 'pelo nome do arquivo', click: 'pela pista de click', musica: 'pela música' };
+const SRC_LABEL = { voce: 'que você digitou', nome: 'pelo nome do arquivo', click: 'pela pista de click', musica: 'pela música' };
 // aplica o resultado no editor
 async function runAnalysis(manual) {
   if (!draft || !draft.tracks.length) { if (manual) toast('Adicione as pistas primeiro'); return; }
   loading(true, 'Analisando a música...');
   let r;
   try {
-    r = await analyzeSong(draft.tracks, $('#ed-name').value, (msg) => loading(true, msg));
+    const mine = draft.bpmUser ? +$('#ed-bpm').value || 0 : 0;
+    r = await analyzeSong(draft.tracks, $('#ed-name').value, (msg) => loading(true, msg), mine, draft.beatsUser ? +$('#ed-beats').value || 0 : 0);
+    if (mine) { r.bpm = mine; r.src = 'voce'; }
   } catch (e) {
     console.error(e); loading(false); toast('Não consegui analisar: ' + e.message, 5000); return;
   }
@@ -731,14 +733,14 @@ async function runAnalysis(manual) {
       $('#ed-offset').value = r.offset.toFixed(3);
       $('#ed-beats').value = r.beats;
       $('#ed-count').value = String(r.countIn);
-      msgs.push(`${r.bpm} BPM em ${r.beats}/4 ${SRC_LABEL[r.src]}`);
+      msgs.push(`${r.bpm} BPM em ${meterTxt(r.beats)} ${SRC_LABEL[r.src]}`);
     }
     $('#ed-click').checked = !r.hasClickTrack;
     if (!r.hasClickTrack) msgs.push('click criado');
   } else {
     msgs.push('Não achei o BPM. Digite manualmente');
   }
-  if (r.key && (manual || !$('#ed-key').value.trim())) {
+  if (r.key && !draft.keyUser && (manual || !$('#ed-key').value.trim())) {
     $('#ed-key').value = r.key;
     msgs.push('tom ' + r.key);
   }
@@ -806,7 +808,7 @@ function renderPalco() {
   $('#now-title').textContent = s ? s.name : (list.length ? 'Escolha uma música' : 'Nenhuma música');
   const box = (k, v, cls = '') => `<div class="${cls}"><small>${k}</small>${esc(v)}</div>`;
   $('#now-meta').innerHTML = s
-    ? [s.bpm ? box('BPM', s.bpm) : '', s.key ? box('TOM', s.key) : '', s.beats ? box('COMP', `${s.beats}/4`) : '',
+    ? [s.bpm ? box('BPM', s.bpm) : '', s.key ? box('TOM', s.key) : '', s.beats ? box('COMP', meterTxt(+s.beats)) : '',
       E.rate !== 1 ? box('VEL', Math.round(E.rate * 100) + '%', 'warnbox') : ''].join('')
     : '';
   $('#now-notes').textContent = s && s.notes ? s.notes : '';
@@ -1928,15 +1930,10 @@ function renderSongList() {
   $('#song-browse').classList.remove('hidden');
   $('#song-editor').classList.add('hidden');
   const songs = [...State.songs].sort((a, b) => a.name.localeCompare(b.name));
-  $('#song-list').innerHTML = songs.length
-    ? songs.map((s) => `<div class="item"><div class="t open-song" data-open="${s.id}"><b>${esc(s.name)}</b><small>${[s.bpm ? s.bpm + ' BPM' : '', s.key ? 'Tom ' + esc(s.key) : '', s.tracks.length + ' pistas'].filter(Boolean).join(' · ')}</small></div><button data-edit="${s.id}">Editar</button><button class="danger delbtn" data-del="${s.id}" aria-label="Excluir"><svg viewBox="0 0 24 24"><path d="M9 3h6l1 2h4v2H4V5h4zM6 9h12l-1 12H7z"/></svg></button></div>`).join('')
-    : '<div class="empty">Nenhuma música ainda.<br>Toque em "+ Nova música" e adicione as pistas.</div>';
+  if (songs.length) renderCatalog(songs); // capas.js
+  else $('#song-list').innerHTML = '<div class="empty">Nenhuma música ainda.<br>Toque em "+ Nova música" e adicione as pistas.</div>';
 }
 $('#song-list').addEventListener('click', async (e) => {
-  const d = e.target.closest('[data-del]');
-  if (d) { if (await deleteSong(d.dataset.del)) { renderSongList(); renderPalco(); } return; }
-  const b = e.target.closest('[data-edit]');
-  if (b) { openSongEditor(songById(b.dataset.edit)); return; }
   const o = e.target.closest('[data-open]');
   if (!o) return;
   const song = songById(o.dataset.open);
@@ -1953,6 +1950,11 @@ $('#song-list').addEventListener('click', async (e) => {
   if (!(E.song && E.song.id === song.id)) await loadSong(song, activeList().findIndex((x) => x.id === song.id));
   showView('palco');
 });
+// valor digitado na mão: "Analisar de novo" respeita em vez de trocar (apagar o campo volta ao automático)
+$('#ed-bpm').addEventListener('input', (e) => { if (draft) draft.bpmUser = !!e.target.value; });
+$('#ed-beats').addEventListener('input', (e) => { if (draft) draft.beatsUser = !!e.target.value; });
+$('#ed-key').addEventListener('input', (e) => { if (draft) draft.keyUser = !!e.target.value.trim(); });
+['#ed-bpm-half', '#ed-bpm-double'].forEach((q) => $(q).addEventListener('click', () => { if (draft && $('#ed-bpm').value) draft.bpmUser = true; }));
 $('#btn-new-song').addEventListener('click', () => openSongEditor(null));
 
 function openSongEditor(song) {
@@ -2113,6 +2115,8 @@ $('#ed-save').addEventListener('click', async () => {
       .sort((a, b) => a.t - b.t);
   }
   delete draft._new;
+  const orig = songById(draft.id); // a capa pode ter chegado com o editor aberto
+  if (orig && orig.cover !== undefined) { draft.cover = orig.cover; draft.coverFor = orig.coverFor; }
   cancelSongSave(draft.id);
   try { await DB.put('songs', draft); } catch (e) { return toast('Não consegui salvar: ' + e.message, 5000); }
   for (const id of draftRemovedPcm) await DB.del('pcm', id).catch(() => {}); // só apaga o áudio velho depois de salvar
