@@ -25,6 +25,7 @@ button.sec{background:#242a35}button:disabled{opacity:.4}
 <button id="entrar">1. Entrar com o Google</button>
 <button id="testar" class="sec" disabled>2. Testar enviar e baixar</button>
 <button id="renovar" class="sec" disabled>3. Renovar o acesso sem senha</button>
+<button id="toque" class="sec" disabled>4. Renovar com um toque</button>
 <div id="log"></div>
 <script>
 'use strict';
@@ -38,11 +39,15 @@ function log(txt, ok = true) { const d = document.createElement('div'); d.classN
 const icone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 $('modo').textContent = icone ? 'Aberto pelo ícone da tela de início.' : 'Aberto pelo navegador.';
 
-function entrar(silencioso) {
+// modo: 'conta' escolhe a conta, 'none' renova sem mostrar nada, 'toque' só mostra algo se o Google precisar
+function entrar(modo) {
   const state = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
   localStorage.setItem('td-state', state);
   const p = new URLSearchParams({ client_id: ID, redirect_uri: location.origin + location.pathname, response_type: 'token', scope: ESCOPO, state });
-  if (silencioso) p.set('prompt', 'none'); else p.set('prompt', 'select_account');
+  const conta = localStorage.getItem('td-conta');
+  if (modo === 'conta') p.set('prompt', 'select_account'); else if (conta) p.set('login_hint', conta);
+  if (modo === 'none') p.set('prompt', 'none');
+  localStorage.setItem('td-modo', modo);
   location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + p;
 }
 async function api(path, opt = {}) {
@@ -50,19 +55,29 @@ async function api(path, opt = {}) {
   if (!r.ok) throw new Error(r.status + ' ' + (await r.text()).slice(0, 200));
   return r;
 }
-function volta() {
+async function volta() {
   if (location.hash.length < 2) return;
   const h = new URLSearchParams(location.hash.slice(1));
   history.replaceState(null, '', location.pathname);
   const state = localStorage.getItem('td-state');
   localStorage.removeItem('td-state');
   if (!state || h.get('state') !== state) { log('A volta do Google não bate com este pedido (abriu em outro lugar?).', false); return; }
-  if (h.get('error')) { log('O Google respondeu: ' + h.get('error'), false); return; }
+  const modo = localStorage.getItem('td-modo') || 'conta';
+  if (h.get('error')) {
+    log('O Google respondeu: ' + h.get('error') + ' (modo ' + modo + ', conta ' + (localStorage.getItem('td-conta') ? 'indicada' : 'não indicada') + ')', false);
+    if (localStorage.getItem('td-conta')) $('renovar').disabled = $('toque').disabled = false;
+    return;
+  }
   if (!(h.get('scope') || '').split(' ').includes(ESCOPO)) { log('Faltou marcar a permissão do Google Drive.', false); return; }
   token = h.get('access_token') || '';
   if (!token) { log('O Google não mandou o acesso.', false); return; }
-  log('Login feito. Vale por ' + Math.round(h.get('expires_in') / 60) + ' minutos.');
-  $('testar').disabled = $('renovar').disabled = false;
+  log((modo === 'none' ? 'Renovou sem mostrar nada' : modo === 'toque' ? 'Renovou com um toque' : 'Login feito') + '. Vale por ' + Math.round(h.get('expires_in') / 60) + ' minutos.');
+  try {
+    const a = await (await api('drive/v3/about?fields=user(emailAddress)')).json();
+    localStorage.setItem('td-conta', a.user.emailAddress);
+    log('Conta: ' + a.user.emailAddress);
+  } catch (e) { log('Não consegui ler a conta: ' + e.message, false); }
+  $('testar').disabled = $('renovar').disabled = $('toque').disabled = false;
 }
 async function testar() {
   $('testar').disabled = true;
@@ -70,7 +85,7 @@ async function testar() {
   try {
     const a = await (await api('drive/v3/about?fields=user(emailAddress),storageQuota(limit,usage)')).json();
     const q = a.storageQuota, gb = (n) => (n / 1e9).toFixed(1).replace('.', ',');
-    log('Conta: ' + a.user.emailAddress + (q.limit ? ' · livre: ' + gb(q.limit - q.usage) + ' GB' : ''));
+    log('Espaço livre: ' + (q.limit ? gb(q.limit - q.usage) + ' GB' : 'sem limite'));
     // 6 MB, em envio por etapas, como será com as pistas
     const dados = new Uint8Array(6 * 1024 * 1024).map((_, i) => (i * 31) & 255);
     const ini = await api('upload/drive/v3/files?uploadType=resumable&fields=id', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'teste-meu-vs.bin' }) });
@@ -92,8 +107,9 @@ async function testar() {
   }
   $('testar').disabled = false;
 }
-$('entrar').onclick = () => entrar(false);
-$('renovar').onclick = () => entrar(true);
+$('entrar').onclick = () => entrar('conta');
+$('renovar').onclick = () => entrar('none');
+$('toque').onclick = () => entrar('toque');
 $('testar').onclick = testar;
 volta();
 </script>
