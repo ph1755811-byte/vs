@@ -134,7 +134,7 @@ button.big{min-height:48px;font-size:16px}
 .lock-bar{height:6px;background:#0d0c09;border-radius:3px;margin-top:10px;overflow:hidden}
 .lock-bar i{display:block;height:100%;width:0;background:var(--ok)}
 
-@media (min-width:700px){
+@media (min-width:700px) and (pointer:coarse){
   .pad-keys{grid-template-columns:repeat(12,1fr)}
 }
 
@@ -142,7 +142,7 @@ button.big{min-height:48px;font-size:16px}
 .tracks-panel .panel-title small{font-weight:400;margin-left:6px}
 
 /* ===== celular deitado: Palco em duas colunas ===== */
-@media (orientation: landscape) and (max-height: 600px) {
+@media (orientation: landscape) and (max-height: 600px) and (pointer: coarse) {
   .topbar{padding-top:calc(env(safe-area-inset-top) + 2px);padding-bottom:2px;padding-left:max(8px,env(safe-area-inset-left));padding-right:max(8px,env(safe-area-inset-right))}
   .tab{padding:6px 4px;min-height:36px}
   main{max-width:none;padding:6px max(8px,env(safe-area-inset-right)) 10px max(8px,env(safe-area-inset-left))}
@@ -199,7 +199,7 @@ input[type=range].vfader::-moz-range-thumb{width:30px;height:38px;border-radius:
 .vstrip.muted .vname{opacity:.5;text-decoration:line-through}
 .vstrip.muted .vfader{opacity:.5}
 .vempty{align-self:center;padding:0 10px}
-@media (orientation: landscape) and (max-height: 600px){
+@media (orientation: landscape) and (max-height: 600px) and (pointer: coarse){
   .vbody{height:min(180px,calc(100dvh - 175px))}
   .panel-title small{display:none}
   .markers{margin:2px 0 4px}
@@ -240,7 +240,7 @@ button{touch-action:manipulation;-webkit-user-select:none;user-select:none}
 .sheet-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:10px}
 .sheet-grid button{border-left:5px solid var(--c);font-weight:700;min-height:48px;text-align:left}
 .sheet-box>button{width:100%}
-@media (orientation: landscape) and (max-height: 600px){
+@media (orientation: landscape) and (max-height: 600px) and (pointer: coarse){
   .tbtn{min-height:50px;padding:5px 4px;gap:2px}
   .tbtn svg{width:22px;height:22px}
   .transport2 .tbtn{min-height:44px}
@@ -260,7 +260,7 @@ button{touch-action:manipulation;-webkit-user-select:none;user-select:none}
 .padmix-head b{font-size:15px}
 .padmix-head small{flex:1;min-width:140px}
 .padmix{display:grid;grid-template-columns:1fr;gap:8px}
-@media (min-width:700px){.padmix{grid-template-columns:1fr 1fr}}
+@media (min-width:700px) and (pointer:coarse){.padmix{grid-template-columns:1fr 1fr}}
 .pch{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:8px 10px}
 .pch.off{opacity:.6}
 .pch-top{display:flex;align-items:center;gap:8px}

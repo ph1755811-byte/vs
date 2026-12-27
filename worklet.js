@@ -26,6 +26,8 @@ class VSProcessor extends AudioWorkletProcessor {
     this.cueGain = 0.8;
     this.cuePeak = 0;
     this.jump = null;          // {at, to} pulo agendado
+    this.halt = null;          // {at, to, idx} parar no fim da parte
+    this.haltTo = null;        // parada em andamento: onde a música fica
     this.port.onmessage = (e) => this.onMsg(e.data);
   }
 
@@ -36,6 +38,7 @@ class VSProcessor extends AudioWorkletProcessor {
         this.pos = 0;
         this.loop = null;
         this.jump = null; this.cueQ = []; this.voices = []; this.after = null; this.m = 0;
+        this.halt = null; this.haltTo = null;
         this.tracks = m.tracks.map((t) => {
           const d = new Int16Array(t.buf);
           return { id: t.id, d, len: d.length, sr: t.sr, g: 0, target: 0, ch: [0], cg: [1], cgc: [1], peak: 0 };
@@ -68,7 +71,7 @@ class VSProcessor extends AudioWorkletProcessor {
         this.countEnd = m.countEnd ?? -1e9;
         this.playing = true;
         this.m = 0; this.mTarget = 1; this.mStep = 1 / (0.01 * sampleRate);
-        this.after = null; this.voices = [];
+        this.after = null; this.voices = []; this.haltTo = null;
         // começa as pistas já no volume certo
         for (const t of this.tracks) t.g = t.target;
         break;
@@ -87,6 +90,7 @@ class VSProcessor extends AudioWorkletProcessor {
         break;
       case 'seek':
         this.pos = m.pos;
+        this.halt = null; this.haltTo = null;
         this.jump = null; this.cueQ = []; this.voices = [];
         break;
       case 'rate':
@@ -110,6 +114,9 @@ class VSProcessor extends AudioWorkletProcessor {
         break;
       case 'jump':
         this.jump = m.jump; // null cancela
+        break;
+      case 'halt':
+        this.halt = m.halt; // null cancela
         break;
     }
   }
@@ -148,14 +155,22 @@ class VSProcessor extends AudioWorkletProcessor {
             const reason = this.after;
             this.after = null;
             this.playing = false;
-            if (reason !== 'pause') { this.pos = 0; this.loop = null; }
+            const h = reason === 'section' ? this.haltTo : null;
+            this.halt = null; this.haltTo = null;
+            if (h) { this.pos = h.to; this.loop = null; }
+            else if (reason !== 'pause') { this.pos = 0; this.loop = null; }
             this.jump = null; this.cueQ = []; this.voices = [];
-            this.port.postMessage({ type: 'stopped', reason, pos: this.pos });
+            this.port.postMessage({ type: 'stopped', reason, pos: this.pos, idx: h ? h.idx : undefined });
             break;
           }
         }
 
         const p = this.pos;
+        // parar no fim da parte: some em 40 ms e termina junto com a parte
+        if (this.halt && !this.after && p >= this.halt.at - 0.045 * this.rate && p < this.halt.at + 0.1) {
+          this.haltTo = this.halt; this.halt = null;
+          this.mTarget = 0; this.mStep = 1 / (0.04 * sampleRate); this.after = 'section';
+        }
         if (p >= 0) {
           for (let k = 0; k < tracks.length; k++) {
             const t = tracks[k];

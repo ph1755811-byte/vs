@@ -58,9 +58,9 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;background:var(--text
 .tbtn.play{background:var(--accent);border-color:var(--accent);color:#141607}
 .tbtn.play .ico{width:30px;height:30px}
 .tbtn.play.playing{background:#e0b44c;border-color:#e0b44c}
-.tp-acts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px}
+.tp-acts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:8px}
 .act{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:54px;padding:6px 4px;background:transparent;border:1px solid var(--line);border-radius:8px;color:#c9c2ad}
-.act span{font-size:10px;letter-spacing:.1em;text-transform:uppercase}
+.act span{max-width:100%;overflow:hidden;text-overflow:ellipsis;font-size:9.5px;letter-spacing:.05em;white-space:nowrap;text-transform:uppercase}
 .act.on{border-color:#e0b44c;color:#e0b44c}
 
 /* ===== painéis: sem caixa, só uma linha separando ===== */
@@ -127,7 +127,7 @@ button.tag{font:inherit;font-size:8.5px;letter-spacing:.08em}
 .pad-keys button{border-radius:5px;background:transparent}
 .toast{background:#2a2820;border:1px solid var(--line2);border-radius:8px;box-shadow:none}
 
-@media (orientation: landscape) and (max-height: 600px){
+@media (orientation: landscape) and (max-height: 600px) and (pointer: coarse){
   .ptop{margin-top:2px}
   .ptop-title .now-title{font-size:21px}
   .arrow{width:38px;height:38px;min-height:38px}
@@ -281,3 +281,12 @@ button.tag{font:inherit;font-size:8.5px;letter-spacing:.08em}
 .sy-opts{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .sy-opt{display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;gap:4px;min-height:64px;padding:10px;text-align:left;white-space:normal}
 .sy-opt span{font-size:12.5px;line-height:1.35;color:var(--muted);font-weight:400;overflow-wrap:anywhere}
+
+/* ===== computador (mouse): a mesma tela do celular em pé, no centro ===== */
+:root{color-scheme:dark}
+@media (hover:hover) and (pointer:fine){
+  main{max-width:440px;padding-left:14px;padding-right:14px}
+  .topbar{padding-left:max(14px,calc(50% - 206px));padding-right:max(8px,calc(50% - 212px))}
+  .sheet-box{max-width:440px}
+  .mixer-row,.marker-list{scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
+}

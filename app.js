@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.10.0';
+const APP_VERSION = '2.11.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -215,12 +215,13 @@ const E = {
     if (m.type === 'pos') {
       this.pos = m.pos; this.playing = m.playing;
       this.peaks = m.peaks; this.clickPeak = m.click; this.cuePeak = m.cue; this.outPeaks = m.out;
-      if (this.playing) { Arr.tick(); Guide.tick(); if (typeof Ensaio !== 'undefined') Ensaio.tick(); }
+      if (this.playing) { Arr.tick(); Halt.tick(); Guide.tick(); if (typeof Ensaio !== 'undefined') Ensaio.tick(); }
     } else if (m.type === 'jumped') {
       this.pos = m.to; Jump.done();
     } else if (m.type === 'stopped') {
-      this.playing = false; this.pos = m.pos; Jump.clear(true); Guide.reset();
-      if (m.reason !== 'pause') Arr.idx = 0;
+      this.playing = false; this.pos = m.pos; Jump.clear(true); Halt.off(); Guide.reset();
+      if (m.reason === 'section') { Arr.idx = m.idx || 0; Halt.resume = Arr.idx > 0; this.setLoop(null); renderArrCur(); }
+      else if (m.reason !== 'pause') Arr.idx = 0;
       if (m.reason === 'stop' || m.reason === 'ended' || m.reason === 'fade') { this.setLoop(null); }
       if (m.reason === 'ended' || m.reason === 'fade') onSongEnded();
     }
@@ -230,7 +231,7 @@ const E = {
     await this.init();
     // solta o áudio da música anterior ANTES de ler a nova (senão a memória dobra e o iPhone pode fechar o app)
     this.send({ type: 'load', tracks: [], duration: 0 });
-    Jump.clear(true); Guide.reset(); Arr.idx = 0; Arr.fading = false; Arr.preview = false;
+    Jump.clear(true); Halt.off(); Halt.resume = false; Guide.reset(); Arr.idx = 0; Arr.fading = false; Arr.preview = false;
     const tracks = [], transfer = [];
     let dur = 0;
     for (const t of song.tracks) {
@@ -255,16 +256,16 @@ const E = {
     const s = this.song;
     const its = Arr.items();
     if (its && this.loop) { /* ensaio/repetir: toca o trecho como está */ }
-    else if (its && this.pos <= 0.05) { Arr.idx = 0; Arr.fading = false; this.pos = its[0].a; if (its[0].a > 0.05) this.send({ type: 'seek', pos: this.pos }); }
+    else if (its && this.pos <= 0.05 && !Halt.resume) { Arr.idx = 0; Arr.fading = false; this.pos = its[0].a; if (its[0].a > 0.05) this.send({ type: 'seek', pos: this.pos }); }
     else if (its) Arr.resync(its, this.pos);
     let from = this.pos, countEnd = -1e9;
     const bars = S.countMode === 'auto' ? (+s.countIn || 0) : +S.countMode;
-    if (from <= 0.05 && bars > 0 && s.bpm > 0) {
+    if (from <= 0.05 && bars > 0 && s.bpm > 0 && !Halt.resume) {
       const off = s.clickOffset || 0;
       countEnd = off;
       from = off - bars * (s.beats || 4) * 60 / s.bpm;
     }
-    this.countEnd = countEnd;
+    this.countEnd = countEnd; Halt.resume = false;
     Guide.reset();
     this.send({ type: 'play', pos: from, countEnd });
     this.pos = from;
@@ -273,8 +274,8 @@ const E = {
     Wake.on();
   },
   pause() { this.send({ type: 'pause' }); },
-  stop() { this.send({ type: 'stop' }); this.setLoop(null); this.pos = 0; this.playing = false; Arr.idx = 0; Arr.fading = false; Jump.clear(true); Guide.reset(); renderJumpQueue(); },
-  seek(t) { this.pos = Math.max(0, Math.min(t, this.duration)); Jump.clear(true); Guide.reset(); this.send({ type: 'seek', pos: this.pos }); if (this.playing) setTimeout(() => Pad.syncAllPulses(), 80); },
+  stop() { this.send({ type: 'stop' }); this.setLoop(null); this.pos = 0; this.playing = false; Arr.idx = 0; Arr.fading = false; Jump.clear(true); Halt.off(); Halt.resume = false; Guide.reset(); renderJumpQueue(); },
+  seek(t) { this.pos = Math.max(0, Math.min(t, this.duration)); Jump.clear(true); Halt.sent = ''; Halt.resume = false; Guide.reset(); this.send({ type: 'seek', pos: this.pos }); if (this.playing) setTimeout(() => Pad.syncAllPulses(), 80); },
   fade(secs) { this.send({ type: 'fade', secs }); },
   panic() { this.send({ type: 'panic' }); Pad.stop(0.15); renderPad(); },
   setRate(r) { this.rate = r; this.send({ type: 'rate', r }); if (typeof Pad !== 'undefined' && Pad.layers.length) Pad.syncAllPulses(); },
@@ -1038,12 +1039,13 @@ const Guide = {
     const j = Jump.q;
     for (const m of mk) {
       if (m.t < bar * 0.9) continue; // a primeira parte, no começo, não precisa de aviso
+      if (Halt.q && m.t > Halt.q.at - 0.05) break; // vai parar antes: não anuncia a próxima
       if (j && m.t > j.at - 0.05) break; // depois do pulo agendado, quem avisa é o pulo
       const id = cueIdFor(m.name); if (!id) continue;
       const at = m.t - bar;
       if (at > pos - 0.05 && at - pos < ahead) this.push(at, id);
     }
-    if (j && j.cueAt !== undefined) {
+    if (j && j.cueAt !== undefined && !(Halt.q && j.at > Halt.q.at - 0.05)) {
       const id = cueIdFor(j.name);
       if (id && j.cueAt > pos - 0.05 && j.cueAt - pos < ahead) this.push(j.cueAt, id);
     }
@@ -1171,6 +1173,58 @@ const Jump = {
     if (idx !== undefined) { Arr.idx = idx; renderArrCur(); }
     if (E.loop) { const sec = currentSection(); if (sec) E.setLoop({ a: sec.a, b: sec.b }); }
     if (typeof Pad !== 'undefined') setTimeout(() => Pad.syncAllPulses(), 30);
+  },
+};
+// parar sozinho quando a parte que está tocando terminar (o próximo play segue da parte seguinte)
+const Halt = {
+  on: false, q: null, sent: '',
+  resume: false, // parou no meio de uma versão: o play segue dali, mesmo que a parte comece em 0:00
+  target() {
+    const its = Arr.items(), j = Jump.q, p = Math.max(0, E.pos);
+    if (j && j.at < p) return this.q; // pulo acontecendo agora
+    let sec, to, idx;
+    if (its && its[Arr.idx]) {
+      sec = its[Arr.idx];
+      const n = its[Arr.idx + 1]; to = n ? n.a : 0; idx = n ? Arr.idx + 1 : 0;
+    } else {
+      sec = sectionList(E.song, E.duration).filter((x) => x.b - x.a > 0.3 && x.a <= p + 0.01).pop();
+      if (!sec) { const f = sectionList(E.song, E.duration).find((x) => x.a > p + 0.3); if (!f) return null; sec = { name: 'Início', a: 0, b: f.a }; }
+      to = sec.b >= E.duration - 0.05 ? 0 : sec.b;
+    }
+    let at = Math.min(sec.b, E.duration - 0.01);
+    if (E.loop) { at = E.loop.b; if (!its) to = at >= E.duration - 0.05 ? 0 : at; }
+    if (j && !j.auto) { // pulo escolhido na mão: antes do fim, pula e para no fim da outra; no fim, para já apontando para ela
+      if (j.at < at - 0.05) return null;
+      to = j.to; if (its) idx = j.idx;
+    }
+    return { at, to, idx, name: sec.name };
+  },
+  toggle() {
+    if (this.on) { this.off(); toast('Vai seguir tocando'); return; }
+    if (!E.playing) return toast('Dê o play primeiro');
+    if (!(E.song.markers || []).length) return toast('Marque as partes da música primeiro');
+    this.on = true; Guide.reset(); this.tick();
+    if (this.q) toast(`Vai parar quando terminar ${this.q.name}`, 3000);
+  },
+  off() {
+    if (!this.on && !this.sent) return;
+    this.on = false; this.q = null; this.sent = '';
+    if (E.ready) { E.send({ type: 'halt', halt: null }); Guide.reset(); }
+    this.render();
+  },
+  tick() {
+    if (!this.on) return;
+    this.q = this.target();
+    const k = this.q ? [this.q.at, this.q.to, this.q.idx].join() : '-';
+    if (k !== this.sent) { this.sent = k; E.send({ type: 'halt', halt: this.q }); }
+    this.render();
+  },
+  render() {
+    const b = $('#btn-halt'); if (!b) return;
+    const left = this.q ? Math.max(0, Math.ceil((this.q.at - E.pos) / (E.rate || 1))) : 0;
+    const txt = !this.on ? 'Parar no fim' : this.q ? `Para em ${fmt(left)}` : 'Vai parar';
+    if (b.lastElementChild.textContent !== txt) b.lastElementChild.textContent = txt;
+    b.classList.toggle('on', this.on); b.setAttribute('aria-pressed', this.on);
   },
 };
 function renderJumpQueue() {
@@ -1415,7 +1469,7 @@ $('#arr-pills').addEventListener('click', (e) => {
   const b = e.target.closest('.vpill'); if (!b || !E.song) return;
   if ((E.song.arrSel || '') === b.dataset.v) return;
   E.song.arrSel = b.dataset.v; saveSongSoon(E.song);
-  Jump.clear(); Arr.idx = 0;
+  Jump.clear(); Arr.idx = 0; Halt.resume = false;
   if (E.playing) { const its = Arr.items(); if (its) Arr.resync(its, E.pos); }
   renderPalco();
 });
@@ -1742,6 +1796,7 @@ function toggleLoop() {
   toast('Repetindo: ' + sec.name);
 }
 $('#btn-loop').addEventListener('click', toggleLoop);
+$('#btn-halt').addEventListener('click', () => Halt.toggle());
 
 $('#speed').addEventListener('change', () => renderPalco());
 $('#speed').addEventListener('input', (e) => {
