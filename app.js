@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.12.0';
+const APP_VERSION = '2.13.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -1901,6 +1901,36 @@ $('#mixer').addEventListener('click', (e) => {
   if (b.classList.contains('s')) { t.solo = !t.solo; b.classList.toggle('on', t.solo); }
   applyGains(); saveSongSoon(E.song);
 });
+
+// nome da pista: um toque abre a janela para renomear
+let nameTrack = null, nameSong = null;
+function openTrackName(id) {
+  const t = E.song && E.song.tracks.find((x) => x.id === id); if (!t) return;
+  nameTrack = t; nameSong = E.song;
+  $('#trname-input').value = t.name;
+  $('#trname-sheet').classList.remove('hidden');
+  $('#trname-input').focus(); $('#trname-input').select();
+}
+function closeTrackName() { $('#trname-input').blur(); $('#trname-sheet').classList.add('hidden'); nameTrack = nameSong = null; }
+function saveTrackName() {
+  const name = $('#trname-input').value.trim().slice(0, 60);
+  if (!name) return toast('Escreva um nome para a pista');
+  const s = nameSong, id = nameTrack && nameTrack.id;
+  // a sincronização pode ter trocado a música por uma cópia nova: procura a pista de novo
+  const live = s && ((E.song && E.song.id === s.id) ? E.song : songById(s.id)), t = live && live.tracks.find((x) => x.id === id);
+  closeTrackName();
+  if (!t || t.name === name) return;
+  t.name = name; saveSongSoon(live);
+  if (E.song === live) { renderPalco(); renderMixer(); applyRouting(); applyGains(); TV.dirty = true; }
+  toast('Pista renomeada: ' + name);
+}
+$('#mixer').addEventListener('click', (e) => {
+  const n = e.target.closest('.vname'); if (n) openTrackName(n.closest('.strip').dataset.id);
+});
+$('#trname-save').addEventListener('click', saveTrackName);
+$('#trname-cancel').addEventListener('click', closeTrackName);
+$('#trname-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') saveTrackName(); if (e.key === 'Escape') closeTrackName(); e.stopPropagation(); });
+$('#trname-sheet').addEventListener('click', (e) => { if (e.target.id === 'trname-sheet') closeTrackName(); });
 
 // knob de pan: um toque abre o pan grande na tela
 const panLabel = (v) => (v == 50 ? 'Centro' : v < 50 ? 'Esquerda ' + Math.round((50 - v) * 2) + '%' : 'Direita ' + Math.round((v - 50) * 2) + '%');

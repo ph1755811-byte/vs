@@ -294,3 +294,6 @@ button.tag{font:inherit;font-size:8.5px;letter-spacing:.08em}
   .sheet-box{max-width:440px}
   .mixer-row,.marker-list{scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
 }
+
+#mixer .vname { cursor: pointer; }
+#trname-input { width: 100%; box-sizing: border-box; font-size: 17px; margin: 0 0 12px; }
