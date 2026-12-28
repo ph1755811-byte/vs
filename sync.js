@@ -486,6 +486,9 @@ const Sync = {
       return `${nm}: ${typeof v === 'object' ? 'outro ajuste' : v}`;
     }
     if (a === 'arrs') { const nm = f[`arrs/${id}/name`] ? f[`arrs/${id}/name`].v : 'Versão'; return q === 'items' ? `${nm}: ${v.length} partes` : `Nome: ${v}`; }
+    const M = { mVsVol: 'VS · PA', mVsFoneVol: 'VS · FONE', mFoneVol: 'FONE', mClickVol: 'Click gerado', mCueVol: 'Guia voz' }[k];
+    if (M) return `${M}: ${faderDb(+v)} dB`;
+    if (k === 'mClickOut') return `Click gerado: saída ${OUT_LABEL[v] || 'padrão'}`;
     const L = { bpm: 'BPM', beats: 'Tempos', countIn: 'Contagem', clickOffset: '1º tempo', clickGen: 'Click gerado', key: 'Tom', name: 'Nome', notes: 'Anotações' }[k] || k;
     return `${L}: ${typeof v === 'boolean' ? (v ? 'sim' : 'não') : typeof v === 'object' ? 'ajuste' : v}`;
   },

@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.13.0';
+const APP_VERSION = '2.14.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -97,15 +97,19 @@ function defaultDest(role) { // role: 'vs' (instrumentos) ou 'fone' (click, guia
   return S.foneToPa ? 'ambos' : 'fone';
 }
 const trackDest = (t) => t.out || defaultDest(t.role);
-const clickDest = () => S.clickOut || defaultDest('fone');
+// ajustes dos canais principais feitos com uma música aberta ficam guardados nela; sem ajuste próprio, vale o geral (S)
+const MST = { vsVol: 'mVsVol', vsFoneVol: 'mVsFoneVol', foneVol: 'mFoneVol', clickVol: 'mClickVol', cueVol: 'mCueVol', clickOut: 'mClickOut' };
+const mst = (k) => { const v = E.song ? E.song[MST[k]] : undefined; return v !== undefined ? v : k === 'vsFoneVol' && S[k] === undefined ? 91 : S[k]; };
+function setMst(k, v) { if (E.song) { E.song[MST[k]] = v; saveSongSoon(E.song); } else { S[k] = v; saveS(); } }
+const clickDest = () => mst('clickOut') || defaultDest('fone');
 // lista de [canal, ganho do master] para um destino
 // knob de cada faixa = volume dela no fone (só quando ela vai para PA e fone). 50 = igual ao PA
 const knobMul = (k) => { k = k === undefined ? 50 : +k; return k <= 50 ? (k / 50) ** 2 : 1 + (k - 50) / 50; };
 function destRoute(dest, paG = 1, foneG = 1, pan = 50) {
   const m = new Map();
   const add = (kind, g) => { for (const c of chans(outCode(kind))) m.set(c, Math.max(m.get(c) || 0, g)); };
-  if (dest !== 'fone') add('vs', faderGain(S.vsVol) * paG);
-  if (dest !== 'pa') add('fone', faderGain(S.foneVol) * foneG);
+  if (dest !== 'fone') add('vs', faderGain(mst('vsVol')) * paG);
+  if (dest !== 'pa') add('fone', faderGain(mst('foneVol')) * foneG);
   // fone comum (tudo nos dois lados): o knob vira pan esquerda/direita
   if (S.rehearsal && pan !== 50 && m.has(0) && m.has(1)) {
     const p = (pan - 50) / 50; // -1 esquerda · +1 direita
@@ -292,7 +296,7 @@ function applyRouting(onlyEngine) {
   if (!E.ready) return;
   const r = {};
   if (E.song) {
-    const vsF = faderGain(S.vsFoneVol === undefined ? 91 : S.vsFoneVol);
+    const vsF = faderGain(mst('vsFoneVol'));
     for (const t of E.song.tracks) {
       const pa = faderGain(t.vol);
       // instrumentos: fader do PA e fader do FONE separados (no Fone comum vale só o do PA)
@@ -317,8 +321,8 @@ function applyGains() {
       g[t.id] = v; // os faders (PA e fone de cada faixa) e os masters entram no roteamento
     }
   }
-  E.send({ type: 'gains', g, click: faderGain(S.clickVol) * 0.8 });
-  E.send({ type: 'cueGain', g: faderGain(S.cueVol) * 0.9 });
+  E.send({ type: 'gains', g, click: faderGain(mst('clickVol')) * 0.8 });
+  E.send({ type: 'cueGain', g: faderGain(mst('cueVol')) * 0.9 });
   applyRouting(true);
   if (typeof Metro !== 'undefined') Metro.setVol();
 }
@@ -1326,11 +1330,11 @@ function nextDest(cur, role) {
 function renderMixer() {
   const tag = (t) => `<div class="tag">${t}</div>`;
   $('#masters').innerHTML =
-    stripHtml('_vs', 'VS · PA', '#d8d1bd', S.vsVol, `<button class="lk ${S.vsToFone ? 'on' : ''}" data-link="vsToFone" title="Mandar os instrumentos também para o fone">+F</button>`, 'master', { knob: null, stereo: true, tag: tag('MASTER') }) +
-    stripHtml('_vsf', 'VS · FONE', '#9fb7c9', S.vsFoneVol === undefined ? 91 : S.vsFoneVol, '', 'master', { knob: null, stereo: true, tag: tag('SÓ FONE') }) +
-    stripHtml('_fone', 'FONE', '#d8d1bd', S.foneVol, `<button class="lk ${S.foneToPa ? 'on' : ''}" data-link="foneToPa" title="Mandar click e guia também para o PA">+PA</button>`, 'master', { knob: null, stereo: true, tag: tag('MASTER') }) +
-    stripHtml('_click', 'Click gerado', '#f08a24', S.clickVol, '', 'master', { knob: null, tag: outBtn(clickDest(), !!S.clickOut) }) +
-    stripHtml('_cue', 'Guia voz', '#e8b04a', S.cueVol, `<button class="lk cue ${cueActive(E.song) ? 'on' : ''}" title="Liga/desliga a guia falada nesta música">${cueActive(E.song) ? 'ON' : 'OFF'}</button>`, 'master', { knob: null, tag: tag('FONE') });
+    stripHtml('_vs', 'VS · PA', '#d8d1bd', mst('vsVol'), `<button class="lk ${S.vsToFone ? 'on' : ''}" data-link="vsToFone" title="Mandar os instrumentos também para o fone">+F</button>`, 'master', { knob: null, stereo: true, tag: tag('MASTER') }) +
+    stripHtml('_vsf', 'VS · FONE', '#9fb7c9', mst('vsFoneVol'), '', 'master', { knob: null, stereo: true, tag: tag('SÓ FONE') }) +
+    stripHtml('_fone', 'FONE', '#d8d1bd', mst('foneVol'), `<button class="lk ${S.foneToPa ? 'on' : ''}" data-link="foneToPa" title="Mandar click e guia também para o PA">+PA</button>`, 'master', { knob: null, stereo: true, tag: tag('MASTER') }) +
+    stripHtml('_click', 'Click gerado', '#f08a24', mst('clickVol'), '', 'master', { knob: null, tag: outBtn(clickDest(), !!mst('clickOut')) }) +
+    stripHtml('_cue', 'Guia voz', '#e8b04a', mst('cueVol'), `<button class="lk cue ${cueActive(E.song) ? 'on' : ''}" title="Liga/desliga a guia falada nesta música">${cueActive(E.song) ? 'ON' : 'OFF'}</button>`, 'master', { knob: null, tag: tag('FONE') });
   const s = E.song;
   $('#mixer').innerHTML = s && s.tracks.length
     ? mixSorted(s.tracks).map((t) => stripHtml(t.id, t.name, trackColor(t), t.vol,
@@ -1349,14 +1353,40 @@ function saveSongSoon(song) {
     DB.put('songs', song).catch(() => toast('Erro ao salvar mixagem'));
   }, 600));
 }
+// saindo do app (trocar de app, bloquear a tela, fechar): grava na hora o que ainda estava esperando
+// o banco pode não terminar a tempo se o app fechar: uma cópia vai para o localStorage (instantâneo) e é aproveitada na abertura
+const PEND = 'meu-vs.pendente';
+function flushSongSaves() {
+  const list = [];
+  for (const [id, t] of [...saveTimers]) {
+    clearTimeout(t); saveTimers.delete(id);
+    const s = E.song && E.song.id === id ? E.song : songById(id);
+    if (s) list.push(s);
+  }
+  if (!list.length) return;
+  try { localStorage.setItem(PEND, JSON.stringify(list)); } catch (e) { /* sem espaço: fica só a gravação normal */ }
+  Promise.all(list.map((s) => DB.put('songs', s))).then(() => localStorage.removeItem(PEND)).catch(() => {});
+}
+async function restorePending() {
+  let list = [];
+  try { list = JSON.parse(localStorage.getItem(PEND) || '[]'); } catch (e) { /* cópia estragada: ignora */ }
+  for (const p of list) {
+    const i = State.songs.findIndex((s) => s.id === p.id);
+    if (i < 0) continue; // a música foi excluída
+    State.songs[i] = p; await DB.put('songs', p);
+  }
+  localStorage.removeItem(PEND);
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSongSaves(); });
+window.addEventListener('pagehide', flushSongSaves);
 function cancelSongSave(id) { clearTimeout(saveTimers.get(id)); saveTimers.delete(id); }
 
 function onFader(id, val, f) {
-  if (id === '_vs') { S.vsVol = val; saveS(); }
-  else if (id === '_fone') { S.foneVol = val; saveS(); }
-  else if (id === '_vsf') { S.vsFoneVol = val; saveS(); applyRouting(true); }
-  else if (id === '_click') { S.clickVol = val; saveS(); }
-  else if (id === '_cue') { S.cueVol = val; saveS(); }
+  if (id === '_vs') setMst('vsVol', val);
+  else if (id === '_fone') setMst('foneVol', val);
+  else if (id === '_vsf') { setMst('vsFoneVol', val); applyRouting(true); }
+  else if (id === '_click') setMst('clickVol', val);
+  else if (id === '_cue') setMst('cueVol', val);
   else if (E.song) {
     const t = E.song.tracks.find((x) => x.id === id);
     if (t) { if (f === 'fone') t.vf = val; else t.vol = val; saveSongSoon(E.song); }
@@ -1880,7 +1910,7 @@ $('#masters').addEventListener('click', (e) => {
       ? (S.vsToFone ? 'Instrumentos também no fone' : 'Instrumentos só no PA')
       : (S.foneToPa ? 'Click e guia também no PA' : 'Click e guia só no fone'));
   } else if (b.classList.contains('ob')) {
-    S.clickOut = nextDest(clickDest(), 'fone'); saveS();
+    setMst('clickOut', nextDest(clickDest(), 'fone'));
     toast('Click gerado: ' + { pa: 'só no PA', fone: 'só no fone', ambos: 'PA e fone' }[clickDest()]);
   } else return;
   renderMixer(); applyRouting();
@@ -2016,6 +2046,7 @@ function renderSongList() {
   $('#song-browse').classList.remove('hidden');
   $('#song-editor').classList.add('hidden');
   const songs = [...State.songs].sort((a, b) => a.name.localeCompare(b.name));
+  $('#cat-find').classList.toggle('hidden', !songs.length);
   if (songs.length) renderCatalog(songs); // capas.js
   else $('#song-list').innerHTML = '<div class="empty">Nenhuma música ainda.<br>Toque em "+ Nova música" e adicione as pistas.</div>';
 }
@@ -2033,6 +2064,7 @@ $('#song-list').addEventListener('click', async (e) => {
     E.stop();
   }
   confirmSwitchUntil = 0;
+  $('#cat-q').blur(); $('#cat-q').value = ''; // ao voltar, a lista aparece inteira
   if (!(E.song && E.song.id === song.id)) await loadSong(song, activeList().findIndex((x) => x.id === song.id));
   showView('palco');
 });
@@ -2387,7 +2419,7 @@ function renderPrefs() {
   $('#pref-awake').checked = S.keepAwake;
 }
 $('#pref-click-sound').addEventListener('change', (e) => { S.clickSound = e.target.value; saveS(); applyClick(); });
-$('#pref-click-vol').addEventListener('input', (e) => { S.clickVol = +e.target.value; saveS(); applyGains(); renderMixer(); });
+$('#pref-click-vol').addEventListener('input', (e) => { S.clickVol = +e.target.value; saveS(); if (E.song && E.song.mClickVol !== undefined) { delete E.song.mClickVol; saveSongSoon(E.song); } applyGains(); renderMixer(); });
 $('#pref-fade').addEventListener('change', (e) => { S.fadeSecs = +e.target.value; saveS(); });
 $('#pref-pad-xfade').addEventListener('change', (e) => { S.padXfade = +e.target.value; saveS(); });
 $('#pref-count').addEventListener('change', (e) => { S.countMode = e.target.value; saveS(); });
@@ -2538,6 +2570,7 @@ document.addEventListener('pointerdown', function first() {
   try {
     await DB.open();
     State.songs = await DB.all('songs');
+    await restorePending();
     State.setlists = await DB.all('setlists');
     if (typeof PadBank !== 'undefined') { await PadBank.load(); renderPadSets(); }
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});

@@ -1,5 +1,5 @@
 'use strict';
-// Meu VS — catálogo da aba Músicas: capas pequenas, setas < >, busca e troca de capa.
+// Meu VS — catálogo da aba Músicas: capas, setas < >, pesquisa e troca de capa.
 // A capa fica dentro da própria música (song.cover, JPEG pequeno), então funciona offline e vai no backup.
 
 const COVER_PX = 240;
@@ -14,17 +14,25 @@ function coverColor(name) { let h = 0; for (const c of String(name)) h = (h * 31
 const coverHtml = (s) => (s.cover ? `<img src="${esc(s.cover)}" alt="" draggable="false">` : `<span class="cv-ini" style="background:${coverColor(s.name)}">${esc(initials(s.name))}</span>`);
 
 /* ---------- catálogo ---------- */
-function renderCatalog(songs) {
-  const row = $('#cat-row');
-  const x = row ? row.scrollLeft : 0;
-  $('#song-list').innerHTML = `<div class="cat">
+// pesquisa: todas as palavras digitadas precisam aparecer no nome (sem ligar para acento e maiúscula)
+function catFilter(songs) {
+  const w = plain($('#cat-q').value).split(/\s+/).filter(Boolean);
+  return w.length ? songs.filter((s) => { const n = plain(s.name); return w.every((x) => n.includes(x)); }) : songs;
+}
+function renderCatalog(all) {
+  const row = $('#cat-row'), q = $('#cat-q').value.trim(), songs = catFilter(all);
+  const x = row && row.dataset.q === q ? row.scrollLeft : 0;
+  $('#cat-x').classList.toggle('hidden', !$('#cat-q').value);
+  if (!songs.length) { $('#song-list').innerHTML = `<div class="empty">Nenhuma música com “${esc(q)}”.</div>`; return; }
+  $('#song-list').innerHTML = `<div class="cat"><div class="cat-top"><span>${q ? songs.length + ' de ' + all.length : all.length} ${all.length === 1 ? 'música' : 'músicas'}</span>
     <button class="cat-ar" data-dir="-1" aria-label="Músicas anteriores"><svg viewBox="0 0 24 24" class="ico"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <button class="cat-ar" data-dir="1" aria-label="Próximas músicas"><svg viewBox="0 0 24 24" class="ico"><path d="M9 5l7 7-7 7"/></svg></button></div>
     <div id="cat-row" class="cat-row">${songs.map((s) => `<div class="cat-it ${E.song && E.song.id === s.id ? 'cur' : ''}" data-song="${s.id}">
       <button class="cat-open" data-open="${s.id}"><span class="cat-cv">${coverHtml(s)}${typeof Sync !== 'undefined' ? Sync.badge(s) : ''}</span><b>${esc(s.name)}</b></button>
       <div class="cat-meta"><span class="mono">${s.bpm ? esc(s.bpm) + ' BPM' : '– BPM'}</span><span class="mono">Tom ${esc(s.key) || '–'}</span></div>
-      <button class="cat-more" data-more="${s.id}" aria-label="Opções de ${esc(s.name)}">•••</button></div>`).join('')}</div>
-    <button class="cat-ar" data-dir="1" aria-label="Próximas músicas"><svg viewBox="0 0 24 24" class="ico"><path d="M9 5l7 7-7 7"/></svg></button></div>`;
+      <button class="cat-more" data-more="${s.id}" aria-label="Opções de ${esc(s.name)}">•••</button></div>`).join('')}</div></div>`;
   const r = $('#cat-row');
+  r.dataset.q = q;
   r.scrollLeft = x;
   r.addEventListener('scroll', catArrows, { passive: true });
   catArrows();
@@ -37,12 +45,15 @@ function catArrows() {
   b.disabled = r.scrollLeft > r.scrollWidth - r.clientWidth - 4;
 }
 window.addEventListener('resize', catArrows);
+$('#cat-q').addEventListener('input', renderSongList);
+$('#cat-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); });
+$('#cat-x').addEventListener('click', () => { $('#cat-q').value = ''; renderSongList(); });
 $('#song-list').addEventListener('click', (e) => {
   const ar = e.target.closest('.cat-ar');
   if (ar) {
     const r = $('#cat-row'), it = r.querySelector('.cat-it'); if (!it) return;
-    const w = it.offsetWidth + 10;
-    r.scrollBy({ left: +ar.dataset.dir * w * Math.max(1, Math.floor((r.clientWidth + 10) / w)), behavior: 'smooth' });
+    const w = it.offsetWidth + 12;
+    r.scrollBy({ left: +ar.dataset.dir * w * Math.max(1, Math.floor((r.clientWidth + 12) / w)), behavior: 'smooth' });
     return;
   }
   const m = e.target.closest('[data-more]');

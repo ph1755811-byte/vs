@@ -297,3 +297,18 @@ button.tag{font:inherit;font-size:8.5px;letter-spacing:.08em}
 
 #mixer .vname { cursor: pointer; }
 #trname-input { width: 100%; box-sizing: border-box; font-size: 17px; margin: 0 0 12px; }
+
+/* Músicas: capas grandes (2 e um pedaço da próxima) e pesquisa */
+.cat-find{display:flex;align-items:center;gap:8px;height:44px;padding:0 6px 0 13px;border:1px solid var(--line2);border-radius:10px;background:var(--panel2);color:var(--muted)}
+.cat-find:focus-within{border-color:var(--accent)}
+.cat-find .ico{width:18px;height:18px;flex:none}
+.cat-find input{flex:1;min-width:0;height:42px;margin:0;padding:0;border:0;outline:0;background:transparent;color:var(--text);font-size:16px}
+.cat-find button{flex:none;width:36px;height:36px;min-height:0;padding:0;display:grid;place-items:center;border:0;background:transparent;color:var(--muted)}
+.cat{display:block}
+.cat-top{display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:13px;color:var(--muted)}
+.cat-top span{flex:1}
+.cat-top .cat-ar{width:44px;height:36px}
+.cat-row{gap:12px;--w:clamp(130px,calc((100% - 24px)/2.15),190px)}
+.cat-open b{height:38px;font-size:14.5px;line-height:19px}
+.cat-meta{font-size:12px}
+.cat-find .hidden,.cat-find.hidden{display:none}
