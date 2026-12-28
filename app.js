@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.14.0';
+const APP_VERSION = '2.14.1';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -53,7 +53,14 @@ const DB = {
       r.onerror = () => rej(r.error);
     });
   },
+  // o iPhone às vezes derruba o banco (app muito tempo em segundo plano): reabre e tenta mais uma vez
   req(store, mode, fn) {
+    return DB.once(store, mode, fn).catch(async (e) => {
+      if (!e || !(e.name === 'InvalidStateError' || /connection|closing|closed/i.test(e.message || ''))) throw e;
+      await DB.open(); return DB.once(store, mode, fn);
+    });
+  },
+  once(store, mode, fn) {
     return new Promise((res, rej) => {
       const tx = DB.db.transaction(store, mode);
       const r = fn(tx.objectStore(store));

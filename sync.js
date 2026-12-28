@@ -45,7 +45,7 @@ const Sync = {
     this.snaps = all.get('snaps') || [];
     for (const [k, v] of all) if (k.startsWith('f:')) this.F.set(k.slice(2), v);
     this.have = new Set(await DB.req('pcm', 'readonly', (o) => o.getAllKeys()));
-    this.on = this.meta.on;
+    this.on = this.meta.on; this.want = this.readWant();
     await this.saveMeta();
     if (navigator.locks) { // com duas abas abertas, só uma sincroniza
       const mine = await new Promise((res) => {
@@ -214,6 +214,7 @@ const Sync = {
       if (full) await this.about().catch(() => {});
     } catch (e) { this.fail(e); }
     this.busy = false; this.msg = ''; this.render();
+    if (this.queue().length && !this.err && Date.now() >= this.retryAt) return this.pump();
     if (this.again) { this.again = false; this.run(true); }
   },
   fail(e) { console.error(e); this.err = e.message; this.render(); },
@@ -382,6 +383,7 @@ const Sync = {
     for (const a of todo) {
       n++;
       if (E.playing) { this.pending = true; return; } // nunca disputa com a música
+      if (this.queue().length) { this.sendLater = true; return; } // baixar o que você pediu vem antes de enviar
       this.say(`Enviando áudio ${n} de ${todo.length}: ${a.dirName} · ${a.name}`);
       const p = await DB.get('pcm', a.pid);
       if (!p) { this.have.delete(a.pid); continue; }
@@ -391,38 +393,84 @@ const Sync = {
       this.pcm.set(a.pid, { id, size: p.data.byteLength + 44, appProperties });
     }
   },
-  async download(list, label) {
-    if (this.busy) return toast('Aguarde a sincronização terminar');
-    if (!this.token()) return this.login();
+  /* O pedido de baixar fica guardado no aparelho até terminar: login vencido, tela apagada, internet ruim
+     ou app fechado só pausam; o app continua de onde parou. */
+  want: null, first: '', bad: new Set(), retryAt: 0, fails: 0,
+  readWant() { try { const w = JSON.parse(localStorage.getItem('meu-vs.baixar') || 'null'); return w === 'all' || Array.isArray(w) ? w : null; } catch (e) { return null; } },
+  setWant(w) { this.want = w && w.length ? w : null; try { if (this.want) localStorage.setItem('meu-vs.baixar', JSON.stringify(this.want)); else localStorage.removeItem('meu-vs.baixar'); } catch (e) { /* ok */ } },
+  toGet() { return this.audioOf().filter((a) => !this.have.has(a.pid)); },
+  queue() { // o que falta baixar do que foi pedido; a música tocada por último vem primeiro
+    if (!this.on || !this.want) return [];
+    const l = this.toGet().filter((a) => !this.bad.has(a.pid) && (this.want === 'all' || this.want.includes(a.doc)));
+    return this.first ? [...l.filter((a) => a.doc === this.first), ...l.filter((a) => a.doc !== this.first)] : l;
+  },
+  ask(what) { // what: 'all' ou 'songs/<id>'
+    if (this.otherTab) return toast('O Meu VS está aberto em outra aba. Feche a outra para baixar.', 5000);
     if (E.playing) return toast('Pare a música antes de baixar');
-    this.busy = true; this.err = ''; this.say('Preparando…');
-    let ok = 0, none = 0;
-    try {
-      if (!this.listed || list.some((x) => !this.pcm.has(x.pid))) await this.list();
-      let n = 0;
-      for (const a of list) {
-        n++;
-        if (E.playing) { toast('Download pausado enquanto a música toca'); break; }
-        const f = this.pcm.get(a.pid);
-        if (!f) { none++; continue; }
-        this.say(`Baixando ${n} de ${list.length}: ${a.dirName} · ${a.name}`);
-        const w = this.unwav(await (await this.req(`drive/v3/files/${f.id}?alt=media`)).arrayBuffer());
-        await DB.put('pcm', { id: a.pid, ...w }); ok++;
+    this.bad.clear(); this.fails = 0; this.retryAt = 0;
+    if (what === 'all') this.setWant('all');
+    else { this.first = what; if (this.want !== 'all') this.setWant([...new Set([...(this.want || []), what])]); }
+    if (!navigator.onLine) { this.render(); return toast('Sem internet agora. O download começa quando ela voltar.', 5000); }
+    if (!this.token()) return this.login(); // na volta do Google o download começa sozinho
+    if (this.busy) toast(this.getting ? 'Essa música é a próxima a baixar' : 'O download começa em instantes');
+    else this.pump();
+  },
+  downloadSong(id) { return this.ask('songs/' + id); },
+  stopGet() { this.setWant(null); this.first = ''; this.render(); toast('Download parado. O que já baixou continua aqui.', 4000); },
+  async fetchPcm(f) {
+    for (let n = 1; ; n++) {
+      try { return this.unwav(await (await this.req(`drive/v3/files/${f.id}?alt=media`)).arrayBuffer()); } catch (e) {
+        if (e.login || (e.status && e.status < 500 && e.status !== 429) || n >= 4) throw e;
+        await this.wait(1500 * n);
       }
-      if (none) toast(`${none} ${none === 1 ? 'pista ainda não foi enviada' : 'pistas ainda não foram enviadas'} pelo outro aparelho. Abra o app lá e toque em Sincronizar.`, 7000);
-      else if (ok === list.length) toast(`${label} pronta para tocar sem internet`, 4000);
-    } catch (e) { this.fail(e.name === 'QuotaExceededError' ? new Error('Sem espaço neste aparelho') : e); toast(this.err, 6000); }
-    this.busy = false; this.msg = '';
-    if (ok && E.song && !E.playing && list.some((a) => a.doc === 'songs/' + E.song.id)) await loadSong(E.song, State.curIndex);
+    }
+  },
+  async holdScreen() { // tela acesa enquanto baixa: com ela apagada o iPhone corta a internet do app
+    try { if (this.getting && !this.lock && navigator.wakeLock && document.visibilityState === 'visible') { this.lock = await navigator.wakeLock.request('screen'); this.lock.addEventListener('release', () => { this.lock = null; }); } } catch (e) { /* sem suporte */ }
+  },
+  async pump() {
+    if (this.busy || !this.ready || !this.on || this.otherTab || E.playing || !this.token() || !navigator.onLine || !this.queue().length) return;
+    this.busy = this.getting = true; this.err = ''; this.say('Preparando o download…'); this.holdScreen();
+    const missing = []; let ok = 0, last = '', stop = false;
+    try {
+      await this.list();
+      for (;;) {
+        const q = this.queue(); if (!q.length) break;
+        if (E.playing) { toast('Download pausado enquanto a música toca'); stop = true; break; }
+        const a = q[0], f = this.pcm.get(a.pid);
+        if (!f) { this.bad.add(a.pid); missing.push(a); continue; }
+        this.say(`Baixando ${ok + 1} de ${ok + q.length}: ${a.dirName} · ${a.name}`);
+        let w;
+        try { w = await this.fetchPcm(f); } catch (e) {
+          if (e.login || e.net || !navigator.onLine || !e.status && !/áudio/i.test(e.message)) throw e;
+          this.bad.add(a.pid); this.err = `Não consegui baixar "${a.name}" de ${a.dirName}: ${e.message}`; continue; // uma pista ruim não para as outras
+        }
+        await DB.put('pcm', { id: a.pid, ...w }); w = null; ok++; this.fails = 0; last = a.dirName;
+        const s = a.doc.startsWith('songs/') && songById(a.doc.slice(6));
+        if (s && !this.missing(s).length) {
+          if (this.first === a.doc) this.first = '';
+          if ($('#view-musicas').classList.contains('active') && !draft) renderSongList();
+          if (E.song && E.song.id === s.id && !E.playing) await loadSong(E.song, State.curIndex);
+        }
+      }
+    } catch (e) {
+      stop = true;
+      if (e.name === 'QuotaExceededError') { this.setWant(null); e = new Error('Sem espaço neste aparelho. Libere espaço no iPhone e toque em Baixar de novo.'); }
+      else if (!e.login) { this.fails++; this.retryAt = Date.now() + Math.min(300, 15 * this.fails) * 1000; e = new Error(e.net || e.name === 'TypeError' ? 'A internet falhou no meio do download. O app continua sozinho de onde parou.' : 'O download parou: ' + e.message); }
+      this.fail(e); toast(this.err, 7000);
+    }
+    this.busy = this.getting = false; this.msg = '';
+    if (this.lock) { this.lock.release().catch(() => {}); this.lock = null; }
     if (ok) PadBank.cache.clear();
+    if (!stop) {
+      this.setWant(null); this.first = '';
+      if (missing.length) { const n = missing.length, m = [...new Set(missing.map((a) => a.dirName))]; this.err = `${n} ${n === 1 ? 'pista ainda não está' : 'pistas ainda não estão'} no Drive (${m.join(', ')}). Abra o app no outro aparelho e toque em Sincronizar.`; toast(this.err, 8000); }
+      else if (ok && !this.err) toast(this.toGet().length ? `${last} pronta para tocar sem internet` : 'Tudo baixado, pronto para tocar sem internet', 4000);
+    }
     if ($('#view-musicas').classList.contains('active') && !draft) renderSongList();
     this.render();
+    if (!stop && this.sendLater) { this.sendLater = false; this.run(true); }
   },
-  downloadSong(id) {
-    const s = songById(id), miss = new Set(this.missing(s).map((t) => t.id));
-    return this.download(this.audioOf().filter((a) => a.doc === 'songs/' + id && miss.has(a.pid)), s.name);
-  },
-  toGet() { return this.audioOf().filter((a) => !this.have.has(a.pid)); },
 
   /* ---------- cópias das edições (sem o áudio) ---------- */
   snapDocs() { return Merge.copy({ songs: State.songs, setlists: State.setlists, pads: PadBank.sets }); },
@@ -537,8 +585,9 @@ const Sync = {
     else if (!this.on) t = 'Conectar ao Drive';
     else if (this.busy) { t = /áudio|Baixando/.test(this.msg) ? this.msg.replace(/:.*$/, '') : 'Sincronizando…'; cls = 'busy'; }
     else if (n) { t = `${n} ${n === 1 ? 'escolha pendente' : 'escolhas pendentes'}`; cls = 'warn'; }
-    else if (!tk) { t = 'Tocar para sincronizar'; cls = 'warn'; }
-    else if (this.err) { t = 'Não sincronizou'; cls = 'warn'; }
+    else if (!tk) { t = this.want ? 'Entrar no Google para continuar o download' : 'Tocar para sincronizar'; cls = 'warn'; }
+    else if (this.err) { t = get ? `Faltam ${get} pistas · tocar para baixar` : 'Não sincronizou'; cls = 'warn'; }
+    else if (get) { t = get === 1 ? 'Falta 1 pista · tocar para baixar' : `Faltam ${get} pistas · tocar para baixar`; cls = 'warn'; }
     else if (send) { t = `Enviar ${send} ${send === 1 ? 'pista' : 'pistas'}`; cls = 'warn'; }
     else { t = hhmm ? 'Sincronizado ' + hhmm : 'Sincronizar'; cls = 'ok'; }
     pill.className = 'sync-pill ' + cls;
@@ -547,14 +596,14 @@ const Sync = {
     st.innerHTML = this.otherTab ? 'O Meu VS está aberto em outra aba. Só uma sincroniza por vez.' : !this.on
       ? 'Suas músicas e edições ficam iguais no celular e no computador. A primeira sincronização <b>só junta</b>: não apaga nada, e o app guarda uma cópia das edições antes.'
       : `Conta: <b>${esc(this.meta.acct)}</b>${this.free !== null ? ` · livre: <b>${(this.free / 1e9).toFixed(1).replace('.', ',')} GB</b>` : ''}<br>` +
-        (this.busy ? esc(this.msg) : this.err ? `<span class="warnc">${esc(this.err)}</span>` : hhmm ? `Última sincronização: ${hhmm}` : 'Ainda não sincronizou') +
+        (this.busy ? esc(this.msg) + (this.getting ? '<br>Deixe o app aberto e a tela acesa até terminar.' : '') : this.err ? `<span class="warnc">${esc(this.err)}</span>` : hhmm ? `Última sincronização: ${hhmm}` : 'Ainda não sincronizou') +
         (!tk && !this.busy ? '<br><span class="warnc">O acesso do Google venceu.</span> Toque em Sincronizar para renovar.' : '') +
         (send ? `<br>${send} ${send === 1 ? 'pista' : 'pistas'} para enviar` : '') + (get ? `<br>${get} ${get === 1 ? 'pista' : 'pistas'} do Drive para baixar neste aparelho` : '') +
         (dup.length ? `<br><span class="warnc">Com o mesmo nome:</span> ${esc(dup.join(', '))}. Confira qual está certa e exclua a outra.` : '');
     $('#sync-go').textContent = this.on ? 'Sincronizar agora' : 'Conectar ao Google Drive';
     $('#sync-go').disabled = this.busy || this.otherTab;
     $('#sync-conf-btn').classList.toggle('hidden', !n); $('#sync-conf-btn').textContent = `Resolver ${n} ${n === 1 ? 'escolha' : 'escolhas'}`;
-    $('#sync-all').classList.toggle('hidden', !get); $('#sync-all').disabled = this.busy;
+    $('#sync-all').classList.toggle('hidden', !get); $('#sync-all').disabled = this.busy && !this.getting; $('#sync-all').textContent = this.getting ? 'Parar download' : 'Baixar tudo que falta';
     $('#sync-snap').classList.toggle('hidden', !this.snaps.length);
     $('#sync-off').classList.toggle('hidden', !this.on); $('#sync-acct').classList.toggle('hidden', !this.on);
   },
@@ -598,13 +647,20 @@ $('#song-list').addEventListener('click', (e) => {
   e.stopImmediatePropagation(); e.preventDefault();
   Sync.downloadSong(s.id);
 }, true);
-$('#sync-pill').addEventListener('click', () => { if (Sync.on && Sync.groups().length) Sync.openConflicts(); else if (!Sync.on || Sync.err) { showView('ajustes'); $('#sync-panel').scrollIntoView({ block: 'start' }); } else Sync.tap(); });
-$('#sync-go').addEventListener('click', () => Sync.tap());
-$('#sync-all').addEventListener('click', () => {
+const askAll = () => {
   const l = Sync.toGet(); if (!l.length) return;
   const b = l.reduce((a, x) => a + (+((Sync.pcm.get(x.pid) || {}).size) || 0), 0);
-  if (confirm(`Baixar ${l.length} pistas${b ? ` (${mb(b)})` : ''}? Prefira o Wi-Fi.`)) Sync.download(l, 'Tudo baixado. Biblioteca');
+  if (confirm(`Baixar ${l.length} ${l.length === 1 ? 'pista' : 'pistas'}${b ? ` (${mb(b)})` : ''}? Prefira o Wi-Fi e deixe o app aberto.`)) Sync.ask('all');
+};
+$('#sync-pill').addEventListener('click', () => {
+  if (Sync.busy || Sync.otherTab) return;
+  if (Sync.on && Sync.groups().length) Sync.openConflicts();
+  else if (Sync.on && Sync.want) Sync.ask(Sync.want === 'all' ? 'all' : Sync.want[0]);
+  else if (Sync.on && Sync.token() && Sync.toGet().length) askAll();
+  else if (!Sync.on || Sync.err) { showView('ajustes'); $('#sync-panel').scrollIntoView({ block: 'start' }); } else Sync.tap();
 });
+$('#sync-go').addEventListener('click', () => Sync.tap());
+$('#sync-all').addEventListener('click', () => { if (Sync.getting) Sync.stopGet(); else askAll(); });
 $('#sync-conf-btn').addEventListener('click', () => Sync.openConflicts());
 $('#sync-snap').addEventListener('click', () => Sync.openSnaps());
 $('#sync-off').addEventListener('click', () => Sync.disconnect());
@@ -613,8 +669,8 @@ $('#sync-conf').addEventListener('click', (e) => { const b = e.target.closest('.
 $('#sync-close').addEventListener('click', () => $('#sync-sheet').classList.add('hidden'));
 document.addEventListener('pointerdown', () => { Sync.touching = true; }, true);
 for (const ev of ['pointerup', 'pointercancel']) document.addEventListener(ev, () => { Sync.touching = false; }, true);
-document.addEventListener('visibilitychange', () => { Sync.touching = false; if (document.visibilityState === 'visible') Sync.run(false); });
-window.addEventListener('online', () => Sync.run(false));
+document.addEventListener('visibilitychange', () => { Sync.touching = false; if (document.visibilityState === 'visible') { Sync.retryAt = 0; Sync.holdScreen(); Sync.run(false); } });
+window.addEventListener('online', () => { Sync.retryAt = 0; Sync.run(false); });
 setInterval(() => { if (document.visibilityState === 'visible') { if (Sync.on && !E.playing) Sync.run(false); else Sync.render(); } }, 20000);
 (async () => {
   while (!State.ready) await Sync.wait(60);
