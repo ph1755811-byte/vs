@@ -72,7 +72,7 @@
    </div>
    <div class="palco-side">
     <div class="panel mixer-panel">
-      <div class="sec-head"><span class="cap">Mixer</span><button id="mix-fone-comum" class="vpill" title="Sem a interface: tudo nos dois lados do fone, e o knob vira pan">Fone comum</button></div>
+      <div class="sec-head"><span class="cap">Mixer</span><span class="mix-hd"><button id="mix-padrao" class="vpill">Mix padrão</button><button id="mix-fone-comum" class="vpill" title="Sem a interface: tudo nos dois lados do fone, e o knob vira pan">Fone comum</button></span></div>
       <div class="mixer-row"><div id="masters" class="vrow"></div><div id="mixer" class="vrow"></div></div>
     </div>
 
@@ -403,6 +403,19 @@
     <button id="pan-close">Fechar</button>
   </div>
 </div>
+<div id="mixpad-sheet" class="sheet hidden">
+  <div class="sheet-box">
+    <div class="sheet-title"><b>Mixagem padrão</b></div>
+    <p id="mixpad-info" class="hint"></p>
+    <label id="mixpad-auto-row" class="chk"><input type="checkbox" id="mixpad-auto"> Aplicar sozinho ao importar</label>
+    <div class="mixpad-btns">
+      <button id="mixpad-undo" class="primary">Desfazer: voltar a mixagem de antes</button>
+      <button id="mixpad-apply">Aplicar o padrão nesta música</button>
+      <button id="mixpad-save">Salvar a mixagem desta música como padrão</button>
+      <button id="mixpad-close">Fechar</button>
+    </div>
+  </div>
+</div>
 <div id="sync-sheet" class="sheet hidden">
   <div class="sheet-box">
     <div class="sheet-title"><b>Mudou nos dois aparelhos</b></div>
@@ -431,6 +444,7 @@
 <script src="arranjo.js"></script>
 <script src="ensaio.js"></script>
 <script src="capas.js"></script>
+<script src="padrao.js"></script>
 <script src="backup.js"></script>
 <script src="juntar.js"></script>
 <script src="sync.js"></script>

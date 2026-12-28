@@ -282,6 +282,10 @@ button.tag{font:inherit;font-size:8.5px;letter-spacing:.08em}
 .sy-opt{display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;gap:4px;min-height:64px;padding:10px;text-align:left;white-space:normal}
 .sy-opt span{font-size:12.5px;line-height:1.35;color:var(--muted);font-weight:400;overflow-wrap:anywhere}
 
+.mix-hd{display:flex;gap:6px}
+#mix-padrao{min-height:28px;padding:3px 10px;font-size:11px}
+.mixpad-btns{display:grid;gap:8px;margin-top:12px}.mixpad-btns button{width:100%}.mixpad-btns button:disabled{opacity:.45}
+
 /* ===== computador (mouse): a mesma tela do celular em pé, no centro ===== */
 :root{color-scheme:dark}
 @media (hover:hover) and (pointer:fine){

@@ -247,6 +247,18 @@ function addChordFrames(pcm, sr, T) {
       let w = p.m;
       // 3º, 5º e 6º harmônicos de uma nota mais grave: quase não contam
       for (const h of [3, 5, 6]) if (pk.some((q) => Math.abs(q.f * h / p.f - 1) < 0.02 && q.m > p.m * 0.6)) { w *= 0.15; break; }
+      // baixo grave e guitarra com drive: a nota de base some, mas o 5º harmônico dela soa como uma terça MAIOR
+      // (o Fá# dentro de um Ré). Ele sai 14 centésimos mais grave que a terça tocada: é assim que se separa um do outro.
+      for (const h of [5, 10]) {
+        const f0 = p.f / h; if (f0 < 28 || f0 > 420) continue;
+        const has = (k, tol) => pk.some((q) => q.m > p.m * 0.3 && Math.abs(q.f / k / f0 - 1) < tol);
+        if ((has(4, 0.0045) || has(2, 0.0045) || has(8, 0.0045)) && (has(3, 0.012) || has(6, 0.012)) && (has(1, 0.03) || has(2, 0.012))) { w *= 0.05; break; }
+      }
+      // guitarra com muito drive: o 19º harmônico soa como uma terça MENOR, bem mais fraca que as notas de base
+      if (p.f > 530) {
+        const f0 = p.f / 19;
+        if ([2, 3, 4, 6, 8].filter((k) => pk.some((q) => q.m > p.m * 2 && Math.abs(q.f / k / f0 - 1) < 0.012)).length >= 3) w *= 0.05;
+      }
       const n = ((Math.round(12 * Math.log2(p.f / 440) + 69) % 12) + 12) % 12;
       fr.c[n] += w;
       if (p.f < 180) fr.b[n] += w;
@@ -257,7 +269,7 @@ function addChordFrames(pcm, sr, T) {
 const FN_MAJ = [[0, 0, 1], [5, 0, 0.7], [7, 0, 0.7], [9, 1, 0.6], [2, 1, 0.45], [4, 1, 0.35], [10, 0, 0]];
 const FN_MIN = [[0, 1, 1], [5, 1, 0.65], [7, 0, 0.65], [7, 1, 0.45], [8, 0, 0.6], [10, 0, 0.6], [3, 0, 0.6]];
 function keyFromFrames(T) {
-  const H = new Float32Array(24), G = new Float32Array(12);
+  const H = new Float32Array(24), G = new Float32Array(12), P = new Float32Array(24), L = [];
   let tot = 0, first = -1, last = -1;
   for (const fr of T) {
     if (!fr) continue;
@@ -270,10 +282,18 @@ function keyFromFrames(T) {
       if (s > best) { best = s; ch = r * 2 + mi; }
     }
     const w = Math.sqrt(sum); // trecho forte pesa mais, mas sem dominar
-    H[ch] += w; tot += w; last = ch; if (first < 0) first = ch;
+    // terça fraca (só tônica e quinta soando): quem decide se é maior ou menor é a soma dos trechos com a mesma tônica
+    const rt = ch >> 1, M = fr.c[(rt + 4) % 12] / sum, m = fr.c[(rt + 3) % 12] / sum;
+    P[rt * 2] += M * w; P[rt * 2 + 1] += m * w;
+    L.push({ ch, w, weak: Math.max(M, m) < 0.07 || Math.min(M, m) > Math.max(M, m) * 0.6 });
+    tot += w;
     for (let i = 0; i < 12; i++) G[i] += fr.c[i] / sum * w;
   }
   if (!tot) return null;
+  for (const l of L) {
+    if (l.weak) { const rt = l.ch >> 1; l.ch = rt * 2 + (P[rt * 2 + 1] > P[rt * 2] ? 1 : 0); }
+    H[l.ch] += l.w; last = l.ch; if (first < 0) first = l.ch;
+  }
   const mean = G.reduce((a, b) => a + b, 0) / 12;
   const corr = (r, P) => {
     const mp = P.reduce((a, b) => a + b, 0) / 12;

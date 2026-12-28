@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.11.0';
+const APP_VERSION = '2.12.0';
 
 /* ====================== utilidades ====================== */
 const $ = (s) => document.querySelector(s);
@@ -712,7 +712,7 @@ async function analyzeSong(tracks, songName, onStep, userBpm, userBeats) {
 
 const SRC_LABEL = { voce: 'que você digitou', nome: 'pelo nome do arquivo', click: 'pela pista de click', musica: 'pela música' };
 // aplica o resultado no editor
-async function runAnalysis(manual) {
+async function runAnalysis(manual, extra) {
   if (!draft || !draft.tracks.length) { if (manual) toast('Adicione as pistas primeiro'); return; }
   loading(true, 'Analisando a música...');
   let r;
@@ -754,6 +754,7 @@ async function runAnalysis(manual) {
       if (r.voiceNote) msgs.push(r.voiceNote);
     }
   }
+  if (extra) msgs.push(extra);
   toast(msgs.join(' · ') + (r.bpm ? '. Confira!' : ''), 7000);
 }
 
@@ -2094,12 +2095,12 @@ $('#ed-files').addEventListener('change', async (e) => {
   const files = [...e.target.files];
   e.target.value = '';
   if (!files.length) return;
-  let ok = 0;
+  let ok = 0; const fresh = [];
   for (let i = 0; i < files.length; i++) {
     loading(true, `Importando ${i + 1} de ${files.length}:\n${files[i].name}`);
     try {
       const track = await importFile(files[i]);
-      draft.tracks.push(track); draftNewPcm.push(track.id); ok++;
+      draft.tracks.push(track); draftNewPcm.push(track.id); fresh.push(track); ok++;
     } catch (err) {
       console.error(err);
       toast('Não consegui abrir ' + files[i].name, 4000);
@@ -2108,7 +2109,8 @@ $('#ed-files').addEventListener('change', async (e) => {
   loading(false);
   renderDraftTracks();
   if (typeof EV !== 'undefined') EV.load();
-  if (ok) await runAnalysis(false);
+  const mixed = MixPad.onImport(fresh);
+  if (ok) await runAnalysis(false, mixed ? `mixagem padrão em ${mixed} de ${fresh.length} pistas` : '');
 });
 
 $('#ed-detect').addEventListener('click', () => runAnalysis(true));
